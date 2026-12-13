@@ -9,7 +9,7 @@ management and optionally a cloud for teams, see [below](#the-same-smb-server-in
 **Status: experimental (0.85.1).** For testing and evaluation. Do not use for production data without your own backup.
 Features, settings and file formats may change.
 
-Manual (PDF): [English](docs/cs-smbdirekt_manual_en.pdf) · [Deutsch](docs/cs-smbdirekt_handbuch_de.pdf)
+Manual (PDF): [English](https://www.napp-it.org/pdf/cs-smbdirekt_manual_en.pdf) · [Deutsch](https://www.napp-it.org/pdf/cs-smbdirekt_handbuch_de.pdf)
 
 ## Features
 
