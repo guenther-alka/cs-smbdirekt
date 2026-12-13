@@ -222,3 +222,24 @@ void rd_addr(rd_conn *c, int peer, char *ip, int iplen, int *port)
 	inet_ntop(AF_INET, &a->sin_addr, ip, iplen);
 	*port = ntohs(a->sin_port);
 }
+
+// rd_capable: 1 if an RDMA device serves this local address (binding selects the device)
+int rd_capable(const char *ip)
+{
+	struct addrinfo hint = { .ai_flags = AI_NUMERICHOST }, *ai = NULL;
+	struct rdma_event_channel *ch;
+	struct rdma_cm_id *id = NULL;
+	int ok = 0;
+
+	if (getaddrinfo(ip, NULL, &hint, &ai))
+		return 0;
+	ch = rdma_create_event_channel();
+	if (ch && !rdma_create_id(ch, &id, NULL, RDMA_PS_TCP))
+		ok = !rdma_bind_addr(id, ai->ai_addr) && id->verbs;
+	if (id)
+		rdma_destroy_id(id);
+	if (ch)
+		rdma_destroy_event_channel(ch);
+	freeaddrinfo(ai);
+	return ok;
+}

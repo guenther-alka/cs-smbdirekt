@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sync"
 	"syscall"
@@ -86,6 +87,7 @@ func (l *Listener) Accept() (*Conn, error) {
 			err := rcErr("rdma accept", C.rd_accept(ev.conn))
 			go c.run()
 			if err != nil {
+				log.Printf("rdma accept: %v", err)
 				c.Close()
 				continue
 			}
@@ -305,3 +307,10 @@ func (c *Conn) WriteRemote(src []byte, addr uint64, rkey uint32) error {
 func (c *Conn) RemoteAddr() net.Addr { return c.remote }
 func (c *Conn) LocalAddr() net.Addr  { return c.local }
 func (c *Conn) Close() error         { c.fail(net.ErrClosed); return nil }
+
+// Capable: an RDMA device serves this local address
+func Capable(ip string) bool {
+	s := C.CString(ip)
+	defer C.free(unsafe.Pointer(s))
+	return C.rd_capable(s) == 1
+}

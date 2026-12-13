@@ -185,7 +185,11 @@ func (c *conn) sessionSetup311(msg []byte, h parsedHeader) []byte {
 	o.mu.Unlock()
 	if status == statusSuccess {
 		if bt != nil { // Kanal-Anmeldung: an die bestehende Sitzung binden (multichannel.go)
-			return c.finishBind(msg, resp, h, s, bt, base, pre)
+			r := c.finishBind(msg, resp, h, s, bt, base, pre)
+			if c.nc != nil && len(r) >= 12 {
+				log.Printf("smb: additional channel from %s, status 0x%08x", c.nc.RemoteAddr(), binary.LittleEndian.Uint32(r[8:12]))
+			}
+			return r
 		}
 		if c.s.Multichannel {
 			c.s.chRegister(sid, o)

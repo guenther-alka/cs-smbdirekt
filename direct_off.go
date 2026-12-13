@@ -10,3 +10,5 @@ import (
 func listenDirect(string) (net.Listener, error) {
 	return nil, errors.New("this build has no SMB Direct (build with cgo, libibverbs-dev and librdmacm-dev)")
 }
+
+func directCapable(net.IP) bool { return false }

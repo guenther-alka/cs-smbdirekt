@@ -45,6 +45,10 @@ type Server struct {
 	// still verified. Without effect on encrypted sessions.
 	NoSigning bool
 
+	// RDMACapable: set while SMB Direct is listening; marks the addresses reported to clients
+	// (FSCTL_QUERY_NETWORK_INTERFACE_INFO). Windows uses SMB Direct only for marked ones.
+	RDMACapable func(net.IP) bool
+
 	// NTHashOf: liefert den replizierten NT-Hash eines Kontos (auth.Account.NTHash, gesetzt ueber
 	// smb.CredMgr/a.OnPlain - siehe auth/nthash.go, smb/creds.go). Vom Aufrufer (main.go) gesetzt;
 	// nil hier waere ein Programmfehler beim Verdrahten, kein Laufzeitfall.

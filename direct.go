@@ -47,6 +47,7 @@ func listenDirect(addr string) (net.Listener, error) {
 				}
 				select {
 				case l.conns <- c:
+					log.Printf("smb direct %s: connected", link.RemoteAddr())
 				case <-l.done:
 					c.Close()
 				}
@@ -74,3 +75,6 @@ func (l *directListener) Close() error {
 }
 
 func (l *directListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// directCapable: for FSCTL_QUERY_NETWORK_INTERFACE_INFO
+func directCapable(ip net.IP) bool { return rdma.Capable(ip.String()) }

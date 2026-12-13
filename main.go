@@ -373,6 +373,7 @@ func serve(file string) error {
 			log.Printf("SMB Direct not started: %v", err)
 		} else {
 			log.Printf("SMB Direct listening on %s", addr)
+			srv.RDMACapable = directCapable
 			defer ln.Close()
 			go func() {
 				if err := srv.ServeListener(ln); err != nil && !errors.Is(err, net.ErrClosed) {

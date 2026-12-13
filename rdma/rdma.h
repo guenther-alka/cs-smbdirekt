@@ -35,6 +35,7 @@ int rd_poll(rd_conn *c, rd_wc *wc, int max, int timeout_ms);
 void rd_disconnect(rd_conn *c);
 void rd_free(rd_conn *c);
 void rd_addr(rd_conn *c, int peer, char *ip, int iplen, int *port);
+int rd_capable(const char *ip);
 
 /* work request ids: kind << 56 | index */
 #define RD_RECV 1ULL
