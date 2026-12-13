@@ -1,7 +1,7 @@
 //go:build linux
 
 // cs-smbdirekt: standalone SMB server for Linux, cloned from the SMB server of cs-team.
-// Users and groups come from Linux, ACLs are those of cs-team. SMB Direct (RDMA) follows.
+// Users and groups come from Linux or cs-team, ACLs are those of cs-team. SMB Direct (RDMA) follows.
 package main
 
 import (
@@ -11,14 +11,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,7 +30,9 @@ import (
 
 const version = "0.1.0"
 
-const usage = `cs-smbdirekt %s  [-c confdir] command
+const usage = `cs-smbdirekt %s  [-c file.cfg] [command]
+  (no command)                           run the server; first start: setup
+  setup                                  change the settings
   serve                                  run the server
   passwd <user>                          set the SMB password of a Linux user (read from stdin)
   passwd -d <user>                       remove it
@@ -39,41 +40,54 @@ const usage = `cs-smbdirekt %s  [-c confdir] command
   share del <name>
   share list
   version
+Settings: cs-smbdirekt.cfg next to the program.
 `
 
 func main() {
-	dir := flag.String("c", "/etc/cs-smbdirekt", "config folder")
+	file := flag.String("c", defaultCfg(), "settings file")
 	flag.Usage = func() { fmt.Fprintf(os.Stderr, usage, version) }
 	flag.Parse()
 	a := flag.Args()
 	var err error
 	switch {
+	case len(a) == 0:
+		if _, e := os.Stat(*file); errors.Is(e, fs.ErrNotExist) {
+			if err = setup(*file); err != nil {
+				break
+			}
+		}
+		err = serve(*file)
+	case len(a) == 1 && a[0] == "setup":
+		err = setup(*file)
 	case len(a) == 1 && a[0] == "serve":
-		err = serve(*dir)
+		err = serve(*file)
 	case len(a) == 2 && a[0] == "passwd":
-		err = setPasswd(*dir, a[1], false)
+		err = setPasswd(*file, a[1], false)
 	case len(a) == 3 && a[0] == "passwd" && a[1] == "-d":
-		err = setPasswd(*dir, a[2], true)
+		err = setPasswd(*file, a[2], true)
 	case len(a) >= 2 && a[0] == "share":
-		err = shareCmd(*dir, a[1:])
+		err = shareCmd(*file, a[1:])
 	case len(a) == 1 && a[0] == "version":
 		fmt.Println(version)
 	default:
 		flag.Usage()
 		os.Exit(2)
 	}
+	if errors.Is(err, fs.ErrNotExist) {
+		err = fmt.Errorf("%w (first run 'cs-smbdirekt setup')", err)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func setPasswd(dir, user string, del bool) error {
-	c, err := loadConfig(dir)
+func setPasswd(file, user string, del bool) error {
+	c, err := loadConfig(file)
 	if err != nil {
 		return err
 	}
 	if c.CSTeam != "" {
-		return errors.New("csteam is set: passwords are managed by cs-team")
+		return errors.New("CSTEAM_DIR is set: passwords are managed by cs-team")
 	}
 	if strings.EqualFold(user, guestName) {
 		return errors.New("guest has the fixed password 'guest' and only reaches shares of mode guest")
@@ -82,6 +96,7 @@ func setPasswd(dir, user string, del bool) error {
 	if !ok {
 		return fmt.Errorf("no Linux user %q", user)
 	}
+	dir := dataDir(file, c)
 	m, err := readPasswd(dir)
 	if err != nil {
 		return err
@@ -134,9 +149,9 @@ func readSecret() (string, error) {
 	return v[0], nil
 }
 
-func shareCmd(dir string, a []string) error {
+func shareCmd(file string, a []string) error {
 	if a[0] == "list" {
-		c, err := effective(dir)
+		c, err := effective(file)
 		if err != nil {
 			return err
 		}
@@ -145,12 +160,12 @@ func shareCmd(dir string, a []string) error {
 		}
 		return nil
 	}
-	c, err := loadConfig(dir)
+	c, err := loadConfig(file)
 	if err != nil {
 		return err
 	}
 	if c.CSTeam != "" {
-		return errors.New("csteam is set: shares are managed by cs-team")
+		return errors.New("CSTEAM_DIR is set: shares are managed by cs-team")
 	}
 	find := func(name string) int {
 		for i, s := range c.Shares {
@@ -169,18 +184,14 @@ func shareCmd(dir string, a []string) error {
 		if !shareName.MatchString(s.Name) || find(s.Name) >= 0 {
 			return errors.New("invalid or used share name")
 		}
-		if s.Mode != "files" && s.Mode != "read" && s.Mode != "root" && s.Mode != smb.ShareGuest {
+		if !validMode(s.Mode) {
 			return errors.New("mode: files, read, root or guest")
 		}
-		if s.Path, err = filepath.Abs(a[2]); err != nil {
+		if fi, err := os.Stat(a[2]); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s is not a folder", a[2])
+		}
+		if s.Path, err = shareFolder(a[2]); err != nil {
 			return err
-		}
-		fi, err := os.Stat(s.Path)
-		if err != nil || !fi.IsDir() {
-			return fmt.Errorf("%s is not a folder", s.Path)
-		}
-		if s.Path == "/" || smb.InCsteam(s.Path) {
-			return errors.New("this folder cannot be shared")
 		}
 		c.Shares = append(c.Shares, s)
 	case a[0] == "del" && len(a) == 2:
@@ -192,7 +203,12 @@ func shareCmd(dir string, a []string) error {
 	default:
 		return errors.New("share add <name> <path> [files|read|root|guest] | share del <name> | share list")
 	}
-	return saveConfig(dir, c)
+	return saveConfig(file, c)
+}
+
+func ownerOfRoot(path string) bool {
+	var s syscall.Stat_t
+	return syscall.Stat(path, &s) == nil && s.Uid == 0
 }
 
 // rootOwner: owner and group of the share folder become the default ACL of a share without ACL file
@@ -211,8 +227,8 @@ func rootOwner(st store.Store) func(string) (string, string, bool) {
 }
 
 // ownCreated: new files and folders belong to the logged in user and his primary group
-func ownCreated(path, user string, isDir bool) {
-	_, uid, gids, ok := account4(user)
+func ownCreated(ac accounts, path, user string, isDir bool) {
+	_, uid, gids, ok := ac.Token(user)
 	if !ok || len(gids) == 0 {
 		return
 	}
@@ -242,8 +258,8 @@ func ownCreated(path, user string, isDir bool) {
 	}
 }
 
-func serve(dir string) error {
-	c, err := effective(dir)
+func serve(file string) error {
+	c, err := effective(file)
 	if err != nil {
 		return err
 	}
@@ -252,20 +268,20 @@ func serve(dir string) error {
 	}
 	var st store.Store
 	if c.CSTeam != "" {
-		fs, err := store.NewFS(filepath.Join(c.CSTeam, ".csteam"))
+		fsys, err := store.NewFS(filepath.Join(c.CSTeam, ".csteam"))
 		if err != nil {
 			return err
 		}
-		st = store.ReadOnly(fs)
+		st = store.ReadOnly(fsys)
 	} else {
-		if st, err = store.NewFS(filepath.Join(dir, "data")); err != nil {
+		if st, err = store.NewFS(filepath.Join(c.Data, "data")); err != nil {
 			return err
 		}
 	}
 	if _, err := smb.DomainSID(context.Background(), st); err != nil {
 		return fmt.Errorf("domain SID: %w", err)
 	}
-	empty := filepath.Join(dir, "empty")
+	empty := filepath.Join(c.Data, "empty")
 	if err := os.MkdirAll(empty, 0o700); err != nil {
 		return err
 	}
@@ -275,35 +291,42 @@ func serve(dir string) error {
 	srv.SetPrimaryMode(smb.ShareOff)
 	srv.Encrypt = !c.NoEncrypt
 	srv.Store = st
-	var guests atomic.Bool // the account guest exists only while there is a guest share
-	srv.NTHashOf = ntHashOf(dir, c.CSTeam, guests.Load)
-	srv.UserInfo = userToken
-	srv.LookupName = lookupName
-	srv.LookupID = lookupID
+	var admins []string
+	var src accounts = linuxAccounts{c.Data, func() []string { return admins }}
+	if c.CSTeam != "" {
+		src = &csteamAccounts{dir: c.CSTeam}
+	}
+	ac := withGuest{src}
+	srv.NTHashOf = func(_ context.Context, n string) (string, bool) { return ac.NTHash(n) }
+	srv.UserInfo = func(_ context.Context, n string) (int, []int, bool) {
+		_, uid, gids, ok := ac.Token(n)
+		return uid, gids, ok
+	}
+	srv.LookupName = ac.LookupName
+	srv.LookupID = ac.LookupID
 	srv.ListAccounts = func(context.Context) (users, groups []smb.Account) {
-		for n, id := range listIDs("passwd") {
+		us, gs := ac.List()
+		for n, id := range us {
 			users = append(users, smb.Account{Name: n, ID: id})
 		}
-		for n, id := range listIDs("group") {
+		for n, id := range gs {
 			groups = append(groups, smb.Account{Name: n, ID: id})
 		}
 		sort.Slice(users, func(i, j int) bool { return users[i].Name < users[j].Name })
 		sort.Slice(groups, func(i, j int) bool { return groups[i].Name < groups[j].Name })
 		return
 	}
-	var admins []string
-	srv.OnCreate = ownCreated
+	srv.OnCreate = func(path, user string, isDir bool) { ownCreated(ac, path, user, isDir) }
 	if c.CSTeam == "" {
 		srv.RootOwner = rootOwner(st)
 	}
 	admins = c.Admins
-	srv.IsAdmin = func(n string) bool { return isAdmin(admins, n) }
+	srv.IsAdmin = ac.IsAdmin
 
 	acls := map[string]smb.AclBackend{}
 	apply := func(c Config) {
 		smb.SetOptions(smb.Options{Workgroup: c.Workgroup, Computer: c.Name, Trace: os.Getenv("CS_SMB_TRACE") == "1"})
 		var l []*smb.Share
-		guests.Store(slices.ContainsFunc(c.Shares, func(x Share) bool { return x.Mode == smb.ShareGuest }))
 		for _, x := range c.Shares {
 			if fi, err := os.Stat(x.Path); err != nil || !fi.IsDir() {
 				log.Printf("share %s skipped: %s is not a folder", x.Name, x.Path)
@@ -344,15 +367,15 @@ func serve(dir string) error {
 			smb.FlushAclStores()
 			return nil
 		case <-tick.C:
-			n, err := effective(dir)
+			n, err := effective(file)
 			if err != nil {
 				continue
 			}
 			if b, _ := json.Marshal(n); string(b) != string(last) {
 				last = b
-				if n.Listen != c.Listen || n.NoEncrypt != c.NoEncrypt || n.CSTeam != c.CSTeam {
-					log.Print("listen, encryption or csteam changed: restart needed")
-					n.Listen, n.NoEncrypt, n.CSTeam = c.Listen, c.NoEncrypt, c.CSTeam
+				if n.Listen != c.Listen || n.NoEncrypt != c.NoEncrypt || n.CSTeam != c.CSTeam || n.Data != c.Data {
+					log.Print("listen, encryption, data or cs-team folder changed: restart needed")
+					n.Listen, n.NoEncrypt, n.CSTeam, n.Data = c.Listen, c.NoEncrypt, c.CSTeam, c.Data
 				}
 				admins = n.Admins
 				apply(n)

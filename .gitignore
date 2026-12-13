@@ -1,3 +1,5 @@
 cs-smbdirekt
 *.test
 *.exe
+cs-smbdirekt.cfg
+cs-smbdirekt.data/

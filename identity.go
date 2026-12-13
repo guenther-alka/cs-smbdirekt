@@ -7,7 +7,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -104,26 +103,80 @@ func groupIDs(user string) []int {
 	return l
 }
 
-// guest: the fixed SMB account of cs-team (password "guest", shares of mode guest only); in Linux it is nobody.
+// guest: the fixed SMB account of cs-team (password "guest"), always active. It reaches only shares of
+// mode guest; in Linux it is nobody.
 const guestName = "guest"
 
-// account4: name, uid and groups of an SMB account
-func account4(user string) (string, int, []int, bool) {
-	if strings.EqualFold(user, guestName) {
+// accounts: where users and groups come from - Linux (standalone) or cs-team
+type accounts interface {
+	NTHash(name string) (string, bool)
+	Token(name string) (real string, uid int, gids []int, ok bool)
+	LookupName(ctx context.Context, name string) (id int, isGroup bool, ok bool)
+	LookupID(ctx context.Context, id int, group bool) (string, bool)
+	List() (users, groups map[string]int)
+	IsAdmin(name string) bool
+}
+
+// withGuest adds the account guest to a source of accounts
+type withGuest struct{ accounts }
+
+func (w withGuest) NTHash(name string) (string, bool) {
+	if strings.EqualFold(name, guestName) {
+		return osacct.NTHash(guestName), true
+	}
+	return w.accounts.NTHash(name)
+}
+
+func (w withGuest) Token(name string) (string, int, []int, bool) {
+	if strings.EqualFold(name, guestName) {
 		return guestName, nobodyID, []int{nobodyID}, true
 	}
-	n, uid, ok := unixUser(user)
+	return w.accounts.Token(name)
+}
+
+func (w withGuest) IsAdmin(name string) bool {
+	return !strings.EqualFold(name, guestName) && w.accounts.IsAdmin(name)
+}
+
+// linuxAccounts: users and groups of Linux, NT hashes from <confdir>/passwd
+type linuxAccounts struct {
+	dir    string
+	admins func() []string
+}
+
+func (l linuxAccounts) NTHash(name string) (string, bool) {
+	n, _, ok := unixUser(name)
+	if !ok {
+		return "", false
+	}
+	m, err := readPasswd(l.dir)
+	if err != nil || m[n] == "" {
+		return "", false
+	}
+	return m[n], true
+}
+
+func (l linuxAccounts) Token(name string) (string, int, []int, bool) {
+	n, uid, ok := unixUser(name)
 	if !ok {
 		return "", 0, nil, false
 	}
 	return n, uid, groupIDs(n), true
 }
 
-func userToken(_ context.Context, name string) (int, []int, bool) {
-	_, uid, gids, ok := account4(name)
-	return uid, gids, ok
+func (l linuxAccounts) LookupName(ctx context.Context, name string) (int, bool, bool) {
+	return lookupName(ctx, name)
 }
 
+func (l linuxAccounts) LookupID(ctx context.Context, id int, group bool) (string, bool) {
+	return lookupID(ctx, id, group)
+}
+
+func (l linuxAccounts) List() (map[string]int, map[string]int) {
+	return listIDs("passwd"), listIDs("group")
+}
+
+func (l linuxAccounts) IsAdmin(name string) bool { return isAdmin(l.admins(), name) }
 func lookupName(ctx context.Context, name string) (int, bool, bool) {
 	if _, uid, ok := unixUser(name); ok {
 		return uid, false, true
@@ -206,46 +259,4 @@ func readPasswd(dir string) (map[string]string, error) {
 		}
 	}
 	return m, s.Err()
-}
-
-type csAccount struct {
-	NTHash   string `json:"ntHash"`
-	Disabled bool   `json:"disabled"`
-	SMBGuest bool   `json:"smbGuest"`
-}
-
-// ntHashOf: the NT hash of a user that exists in Linux
-func ntHashOf(dir, csteam string, guests func() bool) func(context.Context, string) (string, bool) {
-	return func(_ context.Context, name string) (string, bool) {
-		if strings.EqualFold(name, guestName) {
-			if !guests() {
-				return "", false
-			}
-			return osacct.NTHash(guestName), true
-		}
-		n, _, ok := unixUser(name)
-		if !ok {
-			return "", false
-		}
-		if csteam == "" {
-			m, err := readPasswd(dir)
-			if err != nil || m[n] == "" {
-				return "", false
-			}
-			return m[n], true
-		}
-		b, err := os.ReadFile(filepath.Join(csteam, ".csteam", "users", "users.json"))
-		if err != nil {
-			return "", false
-		}
-		var users map[string]csAccount
-		if json.Unmarshal(b, &users) != nil {
-			return "", false
-		}
-		u, ok := users[n]
-		if !ok || u.Disabled || u.SMBGuest || u.NTHash == "" {
-			return "", false
-		}
-		return u.NTHash, true
-	}
 }

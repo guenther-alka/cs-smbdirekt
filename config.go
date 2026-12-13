@@ -1,6 +1,7 @@
 package main
 
-// config.go: <confdir>/config.json and, with "csteam" set, the settings of a cs-team data folder (read only).
+// config.go: cs-smbdirekt.cfg (KEY=VALUE, # comments) next to the program, like team.cfg of cs-team.
+// With CSTEAM_DIR set, shares and names come from the cs-team data folder (read only).
 
 import (
 	"encoding/json"
@@ -9,51 +10,114 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 type Share struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	Mode  string `json:"mode,omitempty"` // files (default, ACL) | read | root | guest
-	Snaps bool   `json:"snaps,omitempty"`
+	Name  string
+	Mode  string // files (default, ACL) | read | root | guest
+	Path  string
+	Snaps bool
 }
 
 type Config struct {
-	Listen      string   `json:"listen,omitempty"` // default :445
-	NoEncrypt   bool     `json:"noEncrypt,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Workgroup   string   `json:"workgroup,omitempty"`
-	Admins      []string `json:"admins,omitempty"` // user or @group, default root
-	Shares      []Share  `json:"shares,omitempty"`
-	CSTeam      string   `json:"csteam,omitempty"`      // cs-team data folder (CS_DIR): use its shares, passwords, domain SID
-	CSTeamShare string   `json:"csteamShare,omitempty"` // name of the cs-team primary share (CS_SMB_SHARE_NAME), default share
+	Listen      string   // CS_SMB_LISTEN, default :445
+	NoEncrypt   bool     // CS_SMB_ENCRYPT=0
+	Name        string   // CS_SMB_NAME
+	Workgroup   string   // CS_SMB_WORKGROUP
+	Admins      []string // CS_SMB_ADMINS, user or @group, default root
+	Data        string   // CS_SMB_DATA: passwords and domain SID, default ./cs-smbdirekt.data
+	CSTeam      string   // CSTEAM_DIR: cs-team data folder (CS_DIR)
+	CSTeamShare string   // CSTEAM_SHARE: name of the cs-team primary share, default share
+	Shares      []Share  // SHARE=name,mode,path (repeated)
 }
+
+const dataDefault = "./cs-smbdirekt.data"
 
 var shareName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$`)
 
-func configPath(dir string) string { return filepath.Join(dir, "config.json") }
-
-func loadConfig(dir string) (Config, error) {
-	var c Config
-	b, err := os.ReadFile(configPath(dir))
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
+// defaultCfg: cs-smbdirekt.cfg in the folder of the program
+func defaultCfg() string {
+	p, err := os.Executable()
+	if err != nil {
+		return "cs-smbdirekt.cfg"
 	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return filepath.Join(filepath.Dir(p), "cs-smbdirekt.cfg")
+}
+
+func validMode(m string) bool { return m == "files" || m == "read" || m == "root" || m == "guest" }
+
+// loadConfig: the file as written (no defaults); a missing file gives os.ErrNotExist
+func loadConfig(file string) (Config, error) {
+	var c Config
+	b, err := os.ReadFile(file)
 	if err != nil {
 		return c, err
 	}
-	if err := json.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("%s: %w", configPath(dir), err)
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		bad := !ok
+		switch k {
+		case "CS_SMB_LISTEN":
+			c.Listen = v
+		case "CS_SMB_ENCRYPT":
+			c.NoEncrypt = v == "0"
+		case "CS_SMB_NAME":
+			c.Name = v
+		case "CS_SMB_WORKGROUP":
+			c.Workgroup = v
+		case "CS_SMB_ADMINS":
+			c.Admins = strings.FieldsFunc(v, func(r rune) bool { return r == ',' })
+		case "CS_SMB_DATA":
+			c.Data = v
+		case "CSTEAM_DIR":
+			c.CSTeam = v
+		case "CSTEAM_SHARE":
+			c.CSTeamShare = v
+		case "SHARE":
+			f := strings.SplitN(v, ",", 3)
+			if len(f) != 3 || !shareName.MatchString(f[0]) || !validMode(f[1]) || f[2] == "" {
+				bad = true
+				break
+			}
+			c.Shares = append(c.Shares, Share{Name: f[0], Mode: f[1], Path: f[2]})
+		default:
+			bad = true
+		}
+		if bad {
+			return c, fmt.Errorf("%s line %d: not understood: %s", file, i+1, line)
+		}
 	}
 	return c, nil
 }
 
-func saveConfig(dir string, c Config) error {
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
+func saveConfig(file string, c Config) error {
+	var b strings.Builder
+	enc := "1"
+	if c.NoEncrypt {
+		enc = "0"
 	}
-	return writeFile(configPath(dir), append(b, '\n'))
+	b.WriteString("# cs-smbdirekt settings. Change with 'cs-smbdirekt setup' / 'share', or edit this file.\n")
+	for _, kv := range [][2]string{
+		{"CS_SMB_LISTEN", c.Listen}, {"CS_SMB_ENCRYPT", enc}, {"CS_SMB_NAME", c.Name},
+		{"CS_SMB_WORKGROUP", c.Workgroup}, {"CS_SMB_ADMINS", strings.Join(c.Admins, ",")},
+		{"CS_SMB_DATA", c.Data}, {"CSTEAM_DIR", c.CSTeam}, {"CSTEAM_SHARE", c.CSTeamShare},
+	} {
+		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
+	}
+	b.WriteString("# shares: SHARE=name,mode,path   mode: files (ACL), read, root, guest\n")
+	for _, s := range c.Shares {
+		fmt.Fprintf(&b, "SHARE=%s,%s,%s\n", s.Name, s.Mode, s.Path)
+	}
+	return writeFile(file, []byte(b.String()))
 }
 
 // writeFile: atomic, readable by root only
@@ -68,13 +132,28 @@ func writeFile(path string, b []byte) error {
 	return os.Rename(tmp, path)
 }
 
+// dataDir: CS_SMB_DATA, relative paths count from the folder of the cfg file
+func dataDir(file string, c Config) string {
+	d := c.Data
+	if d == "" {
+		d = dataDefault
+	}
+	if !filepath.IsAbs(d) {
+		d = filepath.Join(filepath.Dir(file), d)
+	}
+	if a, err := filepath.Abs(d); err == nil {
+		return a
+	}
+	return d
+}
+
 // csteamSettings: the part of <CS_DIR>/.csteam/system/smb.json used here
 type csteamSettings struct {
-	NoEncrypt   bool    `json:"noEncrypt"`
-	Name        string  `json:"name"`
-	Workgroup   string  `json:"workgroup"`
-	PrimaryMode string  `json:"primaryMode"`
-	SnapsOff    bool    `json:"snapsOff"`
+	NoEncrypt   bool   `json:"noEncrypt"`
+	Name        string `json:"name"`
+	Workgroup   string `json:"workgroup"`
+	PrimaryMode string `json:"primaryMode"`
+	SnapsOff    bool   `json:"snapsOff"`
 	Shares      []struct {
 		Name     string `json:"name"`
 		Path     string `json:"path"`
@@ -83,9 +162,9 @@ type csteamSettings struct {
 	} `json:"shares"`
 }
 
-// effective: the configuration in use. With csteam, shares and names come from cs-team.
-func effective(dir string) (Config, error) {
-	c, err := loadConfig(dir)
+// effective: the configuration in use. With CSTEAM_DIR, shares and names come from cs-team.
+func effective(file string) (Config, error) {
+	c, err := loadConfig(file)
 	if err != nil {
 		return c, err
 	}
@@ -95,11 +174,7 @@ func effective(dir string) (Config, error) {
 	if len(c.Admins) == 0 {
 		c.Admins = []string{"root"}
 	}
-	for i := range c.Shares {
-		if c.Shares[i].Mode == "" {
-			c.Shares[i].Mode = "files"
-		}
-	}
+	c.Data = dataDir(file, c)
 	if c.CSTeam == "" {
 		return c, nil
 	}
@@ -126,7 +201,7 @@ func effective(dir string) (Config, error) {
 		if mode == "" {
 			mode = "files"
 		}
-		if mode == "files" || mode == "read" || mode == "root" || mode == "guest" { // not off
+		if validMode(mode) { // not off
 			c.Shares = append(c.Shares, Share{Name: name, Path: path, Mode: mode, Snaps: snaps})
 		}
 	}
