@@ -3,3 +3,4 @@ cs-smbdirekt
 *.exe
 cs-smbdirekt.cfg
 cs-smbdirekt.data/
+*.removed-*
