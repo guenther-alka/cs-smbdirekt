@@ -88,7 +88,7 @@ func loadConfig(file string) (Config, error) {
 				bad = true
 				break
 			}
-			c.Shares = append(c.Shares, Share{Name: f[0], Mode: f[1], Path: f[2]})
+			c.Shares = append(c.Shares, Share{Name: f[0], Mode: f[1], Path: f[2], Snaps: true}) // previous versions from .zfs/snapshot, as in cs-team
 		default:
 			bad = true
 		}

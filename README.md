@@ -9,6 +9,7 @@ Stage 1: SMB over TCP. SMB Direct (RDMA, iWARP) is the next stage.
 - ACLs: as in cs-team (Windows Explorer security tab), stored in `<share>/.csteam/acl.json`.
   Standalone, a share without ACL file starts with owner, group and mode of its folder. With cs-team it
   behaves like cs-team (without ACL every user has full access).
+- Windows 'Previous Versions' from ZFS snapshots (`.zfs/snapshot`), read only.
 - The account `guest` (password `guest`) is always active. It only reaches shares of mode `guest`.
 - New files belong to the logged in user (0640, folders 0750). ACLs are enforced by this server only;
   local and NFS access follows the Unix rights.
