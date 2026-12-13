@@ -41,6 +41,10 @@ type Server struct {
 	// ReadOnly (0.84.2): HA secondary in mode "readonly": all shares are read only, ACLs stay in force.
 	ReadOnly bool
 
+	// NoSigning: TCP clients are not forced to sign (CS_SMB_SIGNING=0). Signed requests are
+	// still verified. Without effect on encrypted sessions.
+	NoSigning bool
+
 	// NTHashOf: liefert den replizierten NT-Hash eines Kontos (auth.Account.NTHash, gesetzt ueber
 	// smb.CredMgr/a.OnPlain - siehe auth/nthash.go, smb/creds.go). Vom Aufrufer (main.go) gesetzt;
 	// nil hier waere ein Programmfehler beim Verdrahten, kein Laufzeitfall.
@@ -494,7 +498,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		if !enc && cn.encrypted(sess) {
 			return []byte{}, ""
 		}
-		if key := cn.signKey(sess); key != nil && !enc && !(cn.plain() && binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0) && (binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || !verifyMsg(msg, key)) {
+		if key := cn.signKey(sess); key != nil && !enc && !(cn.unsignedOK() && binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0) && (binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || !verifyMsg(msg, key)) {
 			return []byte{}, ""
 		}
 		cn.cancel(msg) // einzelnes CANCEL: wartende ChangeNotify beenden, selbst keine Antwort
@@ -508,6 +512,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		prevStatus uint32
 		haveFile   bool
 		logoffKeys map[int][]byte
+		skipSign   []bool
 	)
 	for off := 0; off < len(msg); {
 		if len(msg)-off < 64 || msg[off] != 0xFE || msg[off+1] != 'S' {
@@ -532,7 +537,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		if c := binary.LittleEndian.Uint16(raw[12:14]); !enc && c != cmdNegotiate && c != cmdSessionSetup && cn.encrypted(sess) {
 			return nil, fmt.Sprintf("unencrypted request on encrypted session (cmd 0x%04x)", c)
 		}
-		if key := cn.signKey(sess); key != nil && !enc && !(cn.plain() && flags&flagsSigned == 0) {
+		if key := cn.signKey(sess); key != nil && !enc && !(cn.unsignedOK() && flags&flagsSigned == 0) {
 			if flags&flagsSigned == 0 || !verifyMsg(raw, key) {
 				return nil, fmt.Sprintf("bad or missing signature (cmd 0x%04x next=%d mid=%d flags 0x%08x len %d)",
 					binary.LittleEndian.Uint16(raw[12:14]), next, binary.LittleEndian.Uint64(raw[24:32]), flags, len(raw))
@@ -611,6 +616,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 			haveFile = true
 		}
 		resps = append(resps, resp)
+		skipSign = append(skipSign, cn.unsignedOK() && flags&flagsSigned == 0 && cmd != cmdSessionSetup)
 		if next == 0 {
 			break
 		}
@@ -624,7 +630,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 			binary.LittleEndian.PutUint32(r[20:24], uint32(len(r)))
 		}
 		// Negotiate und Zwischenantworten (STATUS_PENDING, MS-SMB2 3.3.4.1.1) bleiben unsigniert
-		if binary.LittleEndian.Uint16(r[12:14]) != cmdNegotiate && binary.LittleEndian.Uint32(r[8:12]) != statusPending {
+		if binary.LittleEndian.Uint16(r[12:14]) != cmdNegotiate && binary.LittleEndian.Uint32(r[8:12]) != statusPending && !skipSign[i] {
 			key := cn.signKey(binary.LittleEndian.Uint64(r[40:48]))
 			if key == nil {
 				key = logoffKeys[i]
@@ -710,7 +716,7 @@ func (s *Server) negotiate(cn *conn, msg []byte, h parsedHeader) []byte {
 	// mit "required" signiert der Client jede Anfrage, die strenge Pruefung in processFrame bleibt richtig
 	// und die Sitzung ist gegen Manipulation unterwegs geschuetzt.
 	binary.LittleEndian.PutUint16(b[2:4], 0x0003)
-	if cn.plain() {
+	if cn.unsignedOK() {
 		binary.LittleEndian.PutUint16(b[2:4], 0x0001) // enabled, not required
 	}
 	binary.LittleEndian.PutUint16(b[4:6], dialect311)

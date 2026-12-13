@@ -23,6 +23,7 @@ type Share struct {
 type Config struct {
 	Listen      string   // CS_SMB_LISTEN, default :445
 	NoEncrypt   bool     // CS_SMB_ENCRYPT=0
+	NoSigning   bool     // CS_SMB_SIGNING=0: TCP clients need not sign
 	Name        string   // CS_SMB_NAME
 	Workgroup   string   // CS_SMB_WORKGROUP
 	Admins      []string // CS_SMB_ADMINS, user or @group, default root
@@ -76,6 +77,8 @@ func loadConfig(file string) (Config, error) {
 			c.Listen = v
 		case "CS_SMB_ENCRYPT":
 			c.NoEncrypt = v == "0"
+		case "CS_SMB_SIGNING":
+			c.NoSigning = v == "0"
 		case "CS_SMB_NAME":
 			c.Name = v
 		case "CS_SMB_WORKGROUP":
@@ -132,6 +135,8 @@ func saveConfig(file string, c Config) error {
 		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 	}
 	onOff := map[bool]string{true: "1", false: "0"}
+	b.WriteString("# 0 = TCP clients need not sign: faster, but no protection against tampering\n")
+	fmt.Fprintf(&b, "CS_SMB_SIGNING=%s\n", onOff[!c.NoSigning])
 	b.WriteString("# 1 = on: Windows network discovery, macOS (Bonjour); Time Machine = share names\n")
 	fmt.Fprintf(&b, "CS_SMB_DISCOVERY=%s\nCS_SMB_MACOS=%s\nCS_SMB_TIMEMACHINE=%s\n", onOff[c.Discovery], onOff[c.MacOS], strings.Join(c.TimeMachine, ","))
 	b.WriteString("# SMB Direct (RDMA), 1 = on\n")

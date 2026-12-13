@@ -115,6 +115,9 @@ func setup(file string) error {
 		enc = "n"
 	}
 	c.NoEncrypt = ask("encryption y/n", enc) == "n"
+	if c.NoEncrypt {
+		c.NoSigning = ask("require signing y/n (n = faster, no tamper protection)", map[bool]string{true: "n", false: "y"}[c.NoSigning]) == "n"
+	}
 	c.RDMA = ask("SMB Direct (RDMA) y/n", map[bool]string{true: "y", false: "n"}[c.RDMA]) == "y"
 	if c.RDMA {
 		c.RDMAPlain = ask("SMB Direct without signing/encryption (fast, isolated network only) y/n", map[bool]string{true: "y", false: "n"}[c.RDMAPlain]) == "y"

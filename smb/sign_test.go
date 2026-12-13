@@ -84,3 +84,21 @@ func TestNegotiate311(t *testing.T) {
 		t.Fatalf("fallback dialect %04x", d)
 	}
 }
+
+func TestSecurityModeNoSigning(t *testing.T) {
+	for _, x := range []struct {
+		off  bool
+		mode uint16
+	}{{false, 0x0003}, {true, 0x0001}} {
+		s := &Server{NoSigning: x.off}
+		req := header(cmdNegotiate, statusSuccess, 0, 0, 0)
+		body := make([]byte, 36+2)
+		binary.LittleEndian.PutUint16(body[0:2], 36)
+		binary.LittleEndian.PutUint16(body[2:4], 1)
+		binary.LittleEndian.PutUint16(body[36:], dialect311)
+		resp := s.dispatch(&conn{s: s}, append(req, body...))
+		if m := binary.LittleEndian.Uint16(resp[64+2:]); m != x.mode {
+			t.Fatalf("NoSigning=%v: SecurityMode %04x", x.off, m)
+		}
+	}
+}

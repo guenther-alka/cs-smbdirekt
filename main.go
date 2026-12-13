@@ -302,6 +302,7 @@ func serve(file string) error {
 	srv.ShareName, srv.ShareRoot = "_none", empty // all real shares are set below
 	srv.SetPrimaryMode(smb.ShareOff)
 	srv.Encrypt = !c.NoEncrypt
+	srv.NoSigning = c.NoSigning
 	srv.Store = st
 	var admins []string
 	var src accounts = linuxAccounts{c.Data, func() []string { return admins }}
@@ -385,7 +386,7 @@ func serve(file string) error {
 	defer disc.close() // sends Bye
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve() }()
-	log.Printf("cs-smbdirekt %s listening on %s, encryption %v", version, c.Listen, srv.Encrypt)
+	log.Printf("cs-smbdirekt %s listening on %s, encryption %v, signing required %v", version, c.Listen, srv.Encrypt, !srv.NoSigning)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -407,9 +408,9 @@ func serve(file string) error {
 			}
 			if b, _ := json.Marshal(n); string(b) != string(last) {
 				last = b
-				if n.Listen != c.Listen || n.NoEncrypt != c.NoEncrypt || n.CSTeam != c.CSTeam || n.Data != c.Data {
-					log.Print("listen, encryption, data or cs-team folder changed: restart needed")
-					n.Listen, n.NoEncrypt, n.CSTeam, n.Data = c.Listen, c.NoEncrypt, c.CSTeam, c.Data
+				if n.Listen != c.Listen || n.NoEncrypt != c.NoEncrypt || n.NoSigning != c.NoSigning || n.CSTeam != c.CSTeam || n.Data != c.Data {
+					log.Print("listen, encryption, signing, data or cs-team folder changed: restart needed")
+					n.Listen, n.NoEncrypt, n.NoSigning, n.CSTeam, n.Data = c.Listen, c.NoEncrypt, c.NoSigning, c.CSTeam, c.Data
 				}
 				admins = n.Admins
 				apply(n)

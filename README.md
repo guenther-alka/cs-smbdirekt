@@ -28,6 +28,7 @@ installation `zfs set sharesmb=on` reports "SMB share creation failed"; the prop
 ## SMB Direct (RDMA, iWARP)
 Build on Linux with cgo (gcc, libibverbs-dev, librdmacm-dev); a CGO_ENABLED=0 build has TCP only.
 
+    CS_SMB_SIGNING=1         # 0 = TCP clients need not sign (use with CS_SMB_ENCRYPT=0): faster, no tamper protection
     CS_SMB_RDMA=1            # listen on :5445 (CS_SMB_RDMA_LISTEN)
     CS_SMB_RDMA_PLAIN=0      # 1 = no signing/encryption on SMB Direct: RDMA read/write, isolated networks only
 

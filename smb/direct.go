@@ -30,6 +30,9 @@ func (c *conn) plain() bool {
 	return ok && c.s.RDMAPlain
 }
 
+// unsignedOK: unsigned requests are accepted on this connection.
+func (c *conn) unsignedOK() bool { return (c.s != nil && c.s.NoSigning) || c.plain() }
+
 // ioLimit: MaxTransact/Read/Write size offered in NEGOTIATE. Signed or encrypted data travels in
 // messages, which the client must be able to buffer as a whole.
 func (c *conn) ioLimit() uint32 {
