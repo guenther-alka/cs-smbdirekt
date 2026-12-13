@@ -25,8 +25,16 @@ OpenZFS on Linux only accepts `sharesmb=on|off`, so guest is set with `cs:smbmod
 installation `zfs set sharesmb=on` reports "SMB share creation failed"; the property is set anyway.
 `SHARE` lines are for folders that are not a ZFS filesystem root. With ACLs, shares must not overlap.
 
-## Use
-    cs-smbdirekt            # first start asks the settings, then runs the server
+## SMB Direct (RDMA, iWARP)
+Build on Linux with cgo (gcc, libibverbs-dev, librdmacm-dev); a CGO_ENABLED=0 build has TCP only.
+
+    CS_SMB_RDMA=1            # listen on :5445 (CS_SMB_RDMA_LISTEN)
+    CS_SMB_RDMA_PLAIN=0      # 1 = no signing/encryption on SMB Direct: RDMA read/write, isolated networks only
+
+    modprobe siw rdma_ucm; rdma link add siw0 type siw netdev eth0     # software iWARP, server and client
+    mount -t cifs //server/share /mnt -o rdma,vers=3.1.1,username=...
+
+## Use    cs-smbdirekt            # first start asks the settings, then runs the server
     cs-smbdirekt setup      # change the settings
     cs-smbdirekt share add data /tank/data
     cs-smbdirekt passwd alice

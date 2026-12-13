@@ -33,6 +33,9 @@ type Config struct {
 	Discovery   bool     // CS_SMB_DISCOVERY=1: Windows network discovery (WS-Discovery)
 	MacOS       bool     // CS_SMB_MACOS=1: Bonjour and Apple extensions
 	TimeMachine []string // CS_SMB_TIMEMACHINE: share names offered as Time Machine target
+	RDMA        bool     // CS_SMB_RDMA=1: SMB Direct
+	RDMAListen  string   // CS_SMB_RDMA_LISTEN, default :5445 (iWARP)
+	RDMAPlain   bool     // CS_SMB_RDMA_PLAIN=1: SMB Direct without signing/encryption (RDMA read/write)
 }
 
 const dataDefault = "./cs-smbdirekt.data"
@@ -91,6 +94,12 @@ func loadConfig(file string) (Config, error) {
 			c.MacOS = v == "1"
 		case "CS_SMB_TIMEMACHINE":
 			c.TimeMachine = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+		case "CS_SMB_RDMA":
+			c.RDMA = v == "1"
+		case "CS_SMB_RDMA_PLAIN":
+			c.RDMAPlain = v == "1"
+		case "CS_SMB_RDMA_LISTEN":
+			c.RDMAListen = v
 		case "SHARE":
 			f := strings.SplitN(v, ",", 3)
 			if len(f) != 3 || !shareName.MatchString(f[0]) || !validMode(f[1]) || f[2] == "" {
@@ -125,6 +134,10 @@ func saveConfig(file string, c Config) error {
 	onOff := map[bool]string{true: "1", false: "0"}
 	b.WriteString("# 1 = on: Windows network discovery, macOS (Bonjour); Time Machine = share names\n")
 	fmt.Fprintf(&b, "CS_SMB_DISCOVERY=%s\nCS_SMB_MACOS=%s\nCS_SMB_TIMEMACHINE=%s\n", onOff[c.Discovery], onOff[c.MacOS], strings.Join(c.TimeMachine, ","))
+	b.WriteString("# SMB Direct (RDMA), 1 = on\n")
+	fmt.Fprintf(&b, "CS_SMB_RDMA=%s\nCS_SMB_RDMA_LISTEN=%s\n", onOff[c.RDMA], c.RDMAListen)
+	b.WriteString("# 1 = SMB Direct without signing and encryption: fast, only for isolated storage networks\n")
+	fmt.Fprintf(&b, "CS_SMB_RDMA_PLAIN=%s\n", onOff[c.RDMAPlain])
 	b.WriteString("# shares: SHARE=name,mode,path   mode: files (ACL), read, root, guest\n")
 	for _, s := range c.Shares {
 		fmt.Fprintf(&b, "SHARE=%s,%s,%s\n", s.Name, s.Mode, s.Path)

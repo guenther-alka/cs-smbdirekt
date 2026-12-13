@@ -72,6 +72,8 @@ type Server struct {
 	// cs-smbdirekt hooks (both optional, nil = behaviour of cs-team):
 	// RootOwner: owner/group SID used for a share root without a stored ACL (instead of the requesting user).
 	RootOwner func(root string) (ownerSID, groupSID string, ok bool)
+	// RDMAPlain: SMB Direct connections without signing and encryption (direct.go)
+	RDMAPlain bool
 	// OnCreate: called after a file or folder was created over SMB (e.g. chown to the logged in user).
 	OnCreate func(path, user string, isDir bool)
 
@@ -175,6 +177,12 @@ func (s *Server) serve() error {
 	s.lmu.Lock()
 	ln := s.ln
 	s.lmu.Unlock()
+	return s.ServeListener(ln)
+}
+
+// ServeListener (cs-smbdirekt): serve the connections of a further listener (SMB Direct) with the
+// same limits; the caller closes the listener.
+func (s *Server) ServeListener(ln net.Listener) error {
 	if ln == nil {
 		return net.ErrClosed
 	}
@@ -486,7 +494,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		if !enc && cn.encrypted(sess) {
 			return []byte{}, ""
 		}
-		if key := cn.signKey(sess); key != nil && !enc && (binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || !verifyMsg(msg, key)) {
+		if key := cn.signKey(sess); key != nil && !enc && !(cn.plain() && binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0) && (binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || !verifyMsg(msg, key)) {
 			return []byte{}, ""
 		}
 		cn.cancel(msg) // einzelnes CANCEL: wartende ChangeNotify beenden, selbst keine Antwort
@@ -524,7 +532,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		if c := binary.LittleEndian.Uint16(raw[12:14]); !enc && c != cmdNegotiate && c != cmdSessionSetup && cn.encrypted(sess) {
 			return nil, fmt.Sprintf("unencrypted request on encrypted session (cmd 0x%04x)", c)
 		}
-		if key := cn.signKey(sess); key != nil && !enc {
+		if key := cn.signKey(sess); key != nil && !enc && !(cn.plain() && flags&flagsSigned == 0) {
 			if flags&flagsSigned == 0 || !verifyMsg(raw, key) {
 				return nil, fmt.Sprintf("bad or missing signature (cmd 0x%04x next=%d mid=%d flags 0x%08x len %d)",
 					binary.LittleEndian.Uint16(raw[12:14]), next, binary.LittleEndian.Uint64(raw[24:32]), flags, len(raw))
@@ -687,6 +695,9 @@ func (s *Server) negotiate(cn *conn, msg []byte, h parsedHeader) []byte {
 		}
 	}
 	b := negotiateBody(s.guid)
+	for _, at := range []int{28, 32, 36} { // MaxTransact/Read/Write (direct.go)
+		binary.LittleEndian.PutUint32(b[at:], cn.ioLimit())
+	}
 	b[24] |= capLeasing // Leases immer anbieten (0.80.5): Time Machine R/W/H, sonst nur R (leases.go plainLease)
 	if !want311 {
 		cn.own().mu.Lock()
@@ -699,6 +710,9 @@ func (s *Server) negotiate(cn *conn, msg []byte, h parsedHeader) []byte {
 	// mit "required" signiert der Client jede Anfrage, die strenge Pruefung in processFrame bleibt richtig
 	// und die Sitzung ist gegen Manipulation unterwegs geschuetzt.
 	binary.LittleEndian.PutUint16(b[2:4], 0x0003)
+	if cn.plain() {
+		binary.LittleEndian.PutUint16(b[2:4], 0x0001) // enabled, not required
+	}
 	binary.LittleEndian.PutUint16(b[4:6], dialect311)
 	if s.Multichannel {
 		b[24] |= byte(capMultiChannel)

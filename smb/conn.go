@@ -172,7 +172,7 @@ func (c *conn) sessionSetup311(msg []byte, h parsedHeader) []byte {
 		s.preauth = pre
 		if len(s.sessionKey) == 16 {
 			s.signingKey = signingKey311(s.sessionKey, pre)
-			if bt == nil && c.s.Encrypt && c.cipher == cipherAES128GCM && len(resp) >= 64+4 {
+			if bt == nil && c.s.Encrypt && !c.plain() && c.cipher == cipherAES128GCM && len(resp) >= 64+4 {
 				s.enc, s.dec = cipherKeys311(s.sessionKey, pre)
 				f := binary.LittleEndian.Uint16(resp[66:68])
 				binary.LittleEndian.PutUint16(resp[66:68], f|sessFlagEncrypt)
@@ -421,7 +421,7 @@ func (c *conn) handleSessionSetup(msg []byte, h parsedHeader) []byte {
 	c.own().mu.Lock()
 	canEncrypt := c.dialect == dialect311 && c.cipher == cipherAES128GCM
 	c.own().mu.Unlock()
-	if c.s.Encrypt && !canEncrypt { // Verschluesselung verlangt (crypt.go), Client kann kein SMB 3.1.1 mit AES-128-GCM
+	if c.s.Encrypt && !c.plain() && !canEncrypt { // Verschluesselung verlangt (crypt.go), Client kann kein SMB 3.1.1 mit AES-128-GCM
 		log.Printf("smb: logon user=%q rejected: client does not support SMB 3.1.1 AES-128-GCM encryption (CS_SMB_ENCRYPT=0 allows it)", am.user)
 		c.own().mu.Lock()
 		delete(c.own().sessions, sessID)
@@ -682,8 +682,10 @@ func (c *conn) handleCreate(msg []byte, h parsedHeader) []byte {
 		flag := os.O_RDWR
 		if snapP != "" || c.readOnly(t.sh) {
 			flag = os.O_RDONLY // auch auf schreibgeschuetzten Dateisystemen (Snapshots, Vorgaengerversionen)
-		} else if !exists || req.disposition == 4 || req.disposition == 5 || req.disposition == 0 {
+		} else if !exists {
 			flag |= os.O_CREATE | os.O_TRUNC
+		} else if req.disposition == 4 || req.disposition == 5 || req.disposition == 0 {
+			flag |= os.O_TRUNC // no O_CREATE: fails in sticky folders (fs.protected_regular)
 		}
 		f, err := os.OpenFile(p, flag, 0o644)
 		if err != nil {
@@ -878,10 +880,15 @@ func (c *conn) openOfS(id [16]byte, sid uint64) (*openFile, bool) {
 // --- Read ---
 
 func (c *conn) handleRead(msg []byte, h parsedHeader) []byte {
+	c.announceInvalidate(msg, 36, 44)
 	if _, ok := c.authed(h.sessionID); !ok {
 		return fail(cmdRead, statusAccessDenied, h)
 	}
 	req, ok := parseReadReq(msg)
+	channel := uint32(channelNone)
+	if ok {
+		channel = binary.LittleEndian.Uint32(msg[64+36:])
+	}
 	if !ok {
 		return fail(cmdRead, statusInvalidHandle, h)
 	}
@@ -928,6 +935,9 @@ func (c *conn) handleRead(msg []byte, h parsedHeader) []byte {
 		return fail(cmdRead, statusEndOfFile, h)
 	}
 	of.audRead.Store(true)
+	if channel != channelNone {
+		return c.rdmaReadReply(msg, resp[64+16:64+16+n], h)
+	}
 	copy(resp, header(cmdRead, statusSuccess, h.messageID, h.treeID, h.sessionID))
 	b := resp[64:]
 	binary.LittleEndian.PutUint16(b[0:2], 17)
@@ -939,6 +949,7 @@ func (c *conn) handleRead(msg []byte, h parsedHeader) []byte {
 // --- Write ---
 
 func (c *conn) handleWrite(msg []byte, h parsedHeader) []byte {
+	c.announceInvalidate(msg, 32, 40)
 	if _, ok := c.authed(h.sessionID); !ok {
 		return fail(cmdWrite, statusAccessDenied, h)
 	}
@@ -963,6 +974,13 @@ func (c *conn) handleWrite(msg []byte, h parsedHeader) []byte {
 	}
 	if of.f == nil {
 		return fail(cmdWrite, statusInvalidHandle, h)
+	}
+	if binary.LittleEndian.Uint32(msg[64+32:]) != channelNone { // SMB Direct: the data is in client memory
+		data, ok := c.rdmaWriteData(msg)
+		if !ok {
+			return fail(cmdWrite, statusInvalidParameter, h)
+		}
+		req.data = data
 	}
 	if c.ioConflict(of, req.offset, uint32(len(req.data)), true) {
 		return fail(cmdWrite, statusFileLockConflict, h)

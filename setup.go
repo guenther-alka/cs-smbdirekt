@@ -115,6 +115,10 @@ func setup(file string) error {
 		enc = "n"
 	}
 	c.NoEncrypt = ask("encryption y/n", enc) == "n"
+	c.RDMA = ask("SMB Direct (RDMA) y/n", map[bool]string{true: "y", false: "n"}[c.RDMA]) == "y"
+	if c.RDMA {
+		c.RDMAPlain = ask("SMB Direct without signing/encryption (fast, isolated network only) y/n", map[bool]string{true: "y", false: "n"}[c.RDMAPlain]) == "y"
+	}
 	c.Workgroup = ask("workgroup", orDef(c.Workgroup, "WORKGROUP"))
 	c.Admins = strings.FieldsFunc(ask("admins (user or @group, comma separated)", orDef(strings.Join(c.Admins, ","), "root")),
 		func(r rune) bool { return r == ',' || r == ' ' })

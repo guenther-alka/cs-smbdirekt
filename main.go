@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -360,9 +361,24 @@ func serve(file string) error {
 	if err := portFree(c.Listen); err != nil {
 		return err
 	}
+	srv.RDMAPlain = c.RDMAPlain
 	apply(c)
 	if err := srv.Start(c.Listen); err != nil {
 		return fmt.Errorf("listen %s: %w", c.Listen, err)
+	}
+	if c.RDMA {
+		addr := orDef(c.RDMAListen, ":5445")
+		if ln, err := listenDirect(addr); err != nil {
+			log.Printf("SMB Direct not started: %v", err)
+		} else {
+			log.Printf("SMB Direct listening on %s", addr)
+			defer ln.Close()
+			go func() {
+				if err := srv.ServeListener(ln); err != nil && !errors.Is(err, net.ErrClosed) {
+					log.Printf("smb direct: %v", err)
+				}
+			}()
+		}
 	}
 	var disc discovery
 	disc.sync(c)
