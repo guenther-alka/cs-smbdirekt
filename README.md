@@ -15,6 +15,16 @@ Stage 1: SMB over TCP. SMB Direct (RDMA, iWARP) is the next stage.
   local and NFS access follows the Unix rights.
 - Runs as root. Never at the same time as the SMB server of cs-team.
 
+## ZFS
+Filesystems are shared by the property `sharesmb` (as in cs-team):
+
+    zfs set sharesmb=on tank/data            # share tank_data with ACLs
+    zfs set cs:smbmode=guest tank/pub        # guest share (or read, root, off)
+
+OpenZFS on Linux only accepts `sharesmb=on|off`, so guest is set with `cs:smbmode`. Without a Samba
+installation `zfs set sharesmb=on` reports "SMB share creation failed"; the property is set anyway.
+`SHARE` lines are for folders that are not a ZFS filesystem root. With ACLs, shares must not overlap.
+
 ## Use
     cs-smbdirekt            # first start asks the settings, then runs the server
     cs-smbdirekt setup      # change the settings

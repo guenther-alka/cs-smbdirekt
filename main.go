@@ -193,6 +193,17 @@ func shareCmd(file string, a []string) error {
 		if s.Path, err = shareFolder(a[2]); err != nil {
 			return err
 		}
+		if hasZFS() {
+			fsl, err := zfsList()
+			if err != nil {
+				return err
+			}
+			for _, z := range fsl {
+				if z.Mount == s.Path {
+					return fmt.Errorf("%s is a ZFS filesystem, share it with: zfs set sharesmb=on %s   (guest: zfs set cs:smbmode=guest %s)", s.Path, z.Name, z.Name)
+				}
+			}
+		}
 		c.Shares = append(c.Shares, s)
 	case a[0] == "del" && len(a) == 2:
 		i := find(a[1])
@@ -263,7 +274,7 @@ func serve(file string) error {
 	if err != nil {
 		return err
 	}
-	if len(c.Shares) == 0 {
+	if len(c.Shares) == 0 && !hasZFS() {
 		return errors.New("no share: cs-smbdirekt share add <name> <path>")
 	}
 	var st store.Store

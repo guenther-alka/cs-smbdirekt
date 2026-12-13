@@ -65,6 +65,14 @@ func orDef(v, d string) string {
 	return v
 }
 
+// zfsDef: no folder default on ZFS hosts, shares come from sharesmb there
+func zfsDef(d string) string {
+	if hasZFS() {
+		return ""
+	}
+	return d
+}
+
 func setup(file string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return fmt.Errorf("no settings yet (%s): run 'cs-smbdirekt setup' in a terminal", file)
@@ -113,6 +121,11 @@ func setup(file string) error {
 	c.Admins = strings.FieldsFunc(ask("admins (user or @group, comma separated)", orDef(strings.Join(c.Admins, ","), "root")),
 		func(r rune) bool { return r == ',' || r == ' ' })
 
+	if hasZFS() {
+		fmt.Println("ZFS: filesystems with sharesmb=on are shared automatically (zfs set sharesmb=on pool/fs).")
+		fmt.Println("Guest: zfs set cs:smbmode=guest pool/fs. The folders below are only for data outside ZFS filesystem roots.")
+	}
+
 	// shares: only ask for what is missing, the rest is managed with 'share'
 	addShare := func(name, mode, question, def string) {
 		for {
@@ -133,11 +146,11 @@ func setup(file string) error {
 		return slices.ContainsFunc(c.Shares, func(s Share) bool { return strings.EqualFold(s.Name, n) })
 	}
 	if !slices.ContainsFunc(c.Shares, func(s Share) bool { return s.Mode != "guest" }) && !named("data") {
-		addShare("data", "files", "folder of the share 'data' (with ACL, - = none)", "/srv/smbdirekt")
+		addShare("data", "files", "folder of the share 'data' (with ACL, - = none)", zfsDef("/srv/smbdirekt"))
 	}
 	if !slices.ContainsFunc(c.Shares, func(s Share) bool { return s.Mode == "guest" }) && !named("guest") {
 		fmt.Println("The account guest (password guest) is always active; it only reaches shares of mode guest.")
-		addShare("guest", "guest", "folder of the share 'guest' (- = none)", "/srv/smbdirekt-guest")
+		addShare("guest", "guest", "folder of the share 'guest' (- = none)", zfsDef("/srv/smbdirekt-guest"))
 	}
 	if err := saveConfig(file, c); err != nil {
 		return err

@@ -154,6 +154,7 @@ type csteamSettings struct {
 	Workgroup   string `json:"workgroup"`
 	PrimaryMode string `json:"primaryMode"`
 	SnapsOff    bool   `json:"snapsOff"`
+	ZFSOff      bool   `json:"zfsOff"`
 	Shares      []struct {
 		Name     string `json:"name"`
 		Path     string `json:"path"`
@@ -176,7 +177,7 @@ func effective(file string) (Config, error) {
 	}
 	c.Data = dataDir(file, c)
 	if c.CSTeam == "" {
-		return c, nil
+		return withZFS(c)
 	}
 	if c.CSTeam, err = filepath.Abs(c.CSTeam); err != nil {
 		return c, err
@@ -209,6 +210,22 @@ func effective(file string) (Config, error) {
 	for _, x := range s.Shares {
 		add(x.Name, x.Path, x.Mode, !x.SnapsOff)
 	}
+	if s.ZFSOff {
+		return c, nil
+	}
+	return withZFS(c)
+}
+
+// withZFS: plus the shares of the ZFS property sharesmb
+func withZFS(c Config) (Config, error) {
+	if !hasZFS() {
+		return c, nil
+	}
+	fsl, err := zfsList()
+	if err != nil {
+		return c, fmt.Errorf("zfs list: %w", err)
+	}
+	c.Shares = addZFS(c.Shares, fsl)
 	return c, nil
 }
 
