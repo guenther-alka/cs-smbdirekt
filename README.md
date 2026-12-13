@@ -1,46 +1,84 @@
 # cs-smbdirekt
 
-Standalone SMB server for Linux, cloned from the SMB server of cs-team 0.85.0.
-Stage 1: SMB over TCP. SMB Direct (RDMA, iWARP) is the next stage.
+Standalone SMB server for Linux with optional **SMB Direct** (SMB over RDMA). One program and one text file with
+settings, meant for tests, guest access and as a simple alternative to Samba or ksmbd.
 
-- Standalone: users and groups of Linux (local or LDAP/sssd), SMB passwords with `cs-smbdirekt passwd <user>`.
-- With cs-team (`CSTEAM_DIR`): users, groups, passwords, shares and domain SID are read from the cs-team data
-  folder (read only). Linux accounts are not needed; new files get the cs-team uid/gid.
-- ACLs: as in cs-team (Windows Explorer security tab), stored in `<share>/.csteam/acl.json`.
-  Standalone, a share without ACL file starts with owner, group and mode of its folder. With cs-team it
-  behaves like cs-team (without ACL every user has full access).
-- Windows 'Previous Versions' from ZFS snapshots (`.zfs/snapshot`), read only.
-- The account `guest` (password `guest`) is always active. It only reaches shares of mode `guest`.
-- New files belong to the logged in user (0640, folders 0750). ACLs are enforced by this server only;
-  local and NFS access follows the Unix rights.
-- Runs as root. Never at the same time as the SMB server of cs-team.
+**Status: experimental (0.1.0).** For testing and evaluation. Do not use for production data without your own backup.
+Features, settings and file formats may change.
 
-## ZFS
-Filesystems are shared by the property `sharesmb` (as in cs-team):
+Manual (PDF): [English](docs/cs-smbdirekt_manual_en.pdf) · [Deutsch](docs/cs-smbdirekt_handbuch_de.pdf)
 
-    zfs set sharesmb=on tank/data            # share tank_data with ACLs
-    zfs set cs:smbmode=guest tank/pub        # guest share (or read, root, off)
+## Features
 
-OpenZFS on Linux only accepts `sharesmb=on|off`, so guest is set with `cs:smbmode`. Without a Samba
-installation `zfs set sharesmb=on` reports "SMB share creation failed"; the property is set anyway.
-`SHARE` lines are for folders that are not a ZFS filesystem root. With ACLs, shares must not overlap.
+| Feature | State |
+|---|---|
+| SMB 3.1.1 / 2.1 over TCP, encryption and signing on by default | tested: Linux, Windows |
+| SMB Direct iWARP (port 5445) | tested only with siw (software), Linux client |
+| SMB Direct RoCEv2 (port 445) | tested only with rxe (software), Linux client |
+| SMB Direct with a Windows client | **not tested** |
+| Windows ACLs with inheritance, stored by SID | tested |
+| Previous Versions from ZFS snapshots, read only | access tested, Explorer tab not verified |
+| ZFS shares through the property `sharesmb` | tested |
+| Server side copy | tested with Windows |
+| Guest account `guest` / `guest`, always active | tested |
+| WS-Discovery, Bonjour, Time Machine | built, untested |
 
-## SMB Direct (RDMA, iWARP)
-Build on Linux with cgo (gcc, libibverbs-dev, librdmacm-dev); a CGO_ENABLED=0 build has TCP only.
+Not tested: RDMA hardware, connection aborts, long runs. Over TCP it is considerably slower than ksmbd; software
+RDMA (siw, rxe) is for testing only and was slower than TCP.
 
-    CS_SMB_SIGNING=1         # 0 = TCP clients need not sign (use with CS_SMB_ENCRYPT=0): faster, no tamper protection
-    CS_SMB_RDMA=1            # listen on :5445 (CS_SMB_RDMA_LISTEN)
-    CS_SMB_RDMA_PLAIN=0      # 1 = no signing/encryption on SMB Direct: RDMA read/write, isolated networks only
+## Requirements
 
-    modprobe siw rdma_ucm; rdma link add siw0 type siw netdev eth0     # software iWARP, server and client
-    mount -t cifs //server/share /mnt -o rdma,vers=3.1.1,username=...
+Linux x86-64 (tested: Debian 12), root, TCP port 445 free (stop Samba, ksmbd or the SMB server of cs-team). For SMB
+Direct: `rdma-core librdmacm1 libibverbs1 iproute2` and an RDMA adapter or software driver. Optional: OpenZFS.
 
-## Use    cs-smbdirekt            # first start asks the settings, then runs the server
-    cs-smbdirekt setup      # change the settings
-    cs-smbdirekt share add data /tank/data
-    cs-smbdirekt passwd alice
+## Build and start
 
-Settings are in `cs-smbdirekt.cfg` next to the program (`-c <file>` for another one); passwords and
-domain SID in `cs-smbdirekt.data/` (`CS_SMB_DATA`).
+```
+apt install gcc libibverbs-dev librdmacm-dev          # Go 1.26 or later from go.dev
+CGO_ENABLED=1 go build -o cs-smbdirekt .              # with SMB Direct
+CGO_ENABLED=0 go build -o cs-smbdirekt .              # TCP only
 
-Build: `CGO_ENABLED=0 GOOS=linux go build`
+./cs-smbdirekt                                        # first start asks the settings, then runs the server
+./cs-smbdirekt setup                                  # change the settings
+./cs-smbdirekt passwd alice                           # SMB password of a Linux user
+./cs-smbdirekt share add data /tank/data files        # files | read | root | guest
+./cs-smbdirekt share list
+```
+
+Settings are in `cs-smbdirekt.cfg` next to the program (`-c <file>` for another one), password hashes and domain SID
+in `cs-smbdirekt.data/`. Keep both readable by root only and include them in your backup.
+
+## Users, shares, permissions
+
+- Users and groups are those of Linux (local or LDAP/sssd); each user additionally needs an SMB password.
+- ZFS filesystems are shared through ZFS: `zfs set sharesmb=on tank/data` (share `tank_data`), guest share with
+  `zfs set cs:smbmode=guest tank/pub`. `SHARE=name,mode,path` lines are for other folders.
+- **ACLs from Windows clients:** Explorer *Properties > Security*.
+- **ACLs from Linux clients:** `smbcacls` (names) or `getcifsacl` / `setcifsacl` (SIDs; use `-A` for Deny entries).
+- ACLs are stored in `<share>/.csteam/acl.json`. They are enforced by this server only, local access and NFS follow
+  the Unix rights.
+
+## SMB Direct
+
+iWARP is recommended: it runs over normal Ethernet. RoCEv2 needs a practically lossless network (PFC/DCB).
+
+```
+modprobe siw; modprobe rdma_ucm                       # test without RDMA hardware
+rdma link add siw0 type siw netdev eth0
+# cs-smbdirekt.cfg:  CS_SMB_RDMA=1    (RoCEv2: also CS_SMB_RDMA_LISTEN=:445)
+mount -t cifs //server/data /mnt -o rdma,vers=3.1.1,username=alice
+```
+
+The Linux client uses RDMA read/write only without signing and encryption (`CS_SMB_RDMA_PLAIN=1`, isolated networks
+only).
+
+## Together with cs-team
+
+[cs-team](https://github.com/guenther-alka/cs-team) contains the SMB server this project was cloned from, plus LDAP
+user management and team collaboration, but no SMB Direct. With `CSTEAM_DIR` cs-smbdirekt reads users, groups,
+passwords, shares and domain SID from a cs-team data folder (read only); the SMB server of cs-team must then be off.
+This mode is tested with a copy of older cs-team data only. Comparison and migration: manual chapter 12.
+
+## License
+
+BSD 2-Clause, see [LICENSE](LICENSE).
