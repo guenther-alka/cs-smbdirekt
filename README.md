@@ -3,6 +3,9 @@
 Standalone SMB server for Linux with optional **SMB Direct** (SMB over RDMA). One program and one text file with
 settings, meant for tests, guest access and as a simple alternative to Samba or ksmbd.
 
+The same SMB server is part of [cs-team](https://github.com/guenther-alka/cs-team), there with an LDAP server as user
+management and optionally a cloud for teams, see [below](#the-same-smb-server-in-cs-team).
+
 **Status: experimental (0.85.1).** For testing and evaluation. Do not use for production data without your own backup.
 Features, settings and file formats may change.
 
@@ -82,12 +85,19 @@ mount -t cifs //server/data /mnt -o rdma,vers=3.1.1,username=alice
 The Linux client uses RDMA read/write only without signing and encryption (`CS_SMB_RDMA_PLAIN=1`, isolated networks
 only).
 
-## Together with cs-team
+## The same SMB server in cs-team
 
-[cs-team](https://github.com/guenther-alka/cs-team) contains the SMB server this project was cloned from, plus LDAP
-user management and team collaboration, but no SMB Direct. With `CSTEAM_DIR` cs-smbdirekt reads users, groups,
-passwords, shares and domain SID from a cs-team data folder (read only); the SMB server of cs-team must then be off.
-This mode is tested with a copy of older cs-team data only. Comparison and migration: manual chapter 12.
+**[cs-team](https://github.com/guenther-alka/cs-team)** contains the same SMB server (cs-smbdirekt was cloned from it), with its
+own **LDAP server as user management** (users and groups managed in a web interface, usable by other computers) and
+**optionally a cloud for teams**: files (WebDAV), calendar (CalDAV), Calc, Text, tasks, chat and video. It runs on
+Windows, Linux, macOS, FreeBSD, illumos and Solaris. It has no SMB Direct.
+
+Use cs-team if you need user management or team collaboration, cs-smbdirekt if you need a plain SMB server on Linux
+or SMB Direct.
+
+With `CSTEAM_DIR` cs-smbdirekt reads users, groups, passwords, shares and domain SID from a cs-team data folder (read
+only); the SMB server of cs-team must then be off. This mode is tested with a copy of older cs-team data only.
+Comparison and migration: manual chapter 12.
 
 ## License
 
