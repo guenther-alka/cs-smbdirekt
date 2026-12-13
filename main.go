@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,7 +35,7 @@ const usage = `cs-smbdirekt %s  [-c confdir] command
   serve                                  run the server
   passwd <user>                          set the SMB password of a Linux user (read from stdin)
   passwd -d <user>                       remove it
-  share add <name> <path> [files|read|root]
+  share add <name> <path> [files|read|root|guest]
   share del <name>
   share list
   version
@@ -72,6 +74,9 @@ func setPasswd(dir, user string, del bool) error {
 	}
 	if c.CSTeam != "" {
 		return errors.New("csteam is set: passwords are managed by cs-team")
+	}
+	if strings.EqualFold(user, guestName) {
+		return errors.New("guest has the fixed password 'guest' and only reaches shares of mode guest")
 	}
 	n, _, ok := unixUser(user)
 	if !ok {
@@ -164,8 +169,8 @@ func shareCmd(dir string, a []string) error {
 		if !shareName.MatchString(s.Name) || find(s.Name) >= 0 {
 			return errors.New("invalid or used share name")
 		}
-		if s.Mode != "files" && s.Mode != "read" && s.Mode != "root" {
-			return errors.New("mode: files, read or root")
+		if s.Mode != "files" && s.Mode != "read" && s.Mode != "root" && s.Mode != smb.ShareGuest {
+			return errors.New("mode: files, read, root or guest")
 		}
 		if s.Path, err = filepath.Abs(a[2]); err != nil {
 			return err
@@ -185,7 +190,7 @@ func shareCmd(dir string, a []string) error {
 		}
 		c.Shares = append(c.Shares[:i], c.Shares[i+1:]...)
 	default:
-		return errors.New("share add <name> <path> [files|read|root] | share del <name> | share list")
+		return errors.New("share add <name> <path> [files|read|root|guest] | share del <name> | share list")
 	}
 	return saveConfig(dir, c)
 }
@@ -207,17 +212,19 @@ func rootOwner(st store.Store) func(string) (string, string, bool) {
 
 // ownCreated: new files and folders belong to the logged in user and his primary group
 func ownCreated(path, user string, isDir bool) {
-	n, uid, ok := unixUser(user)
-	if !ok {
-		return
-	}
-	gids := groupIDs(n)
-	if len(gids) == 0 {
+	_, uid, gids, ok := account4(user)
+	if !ok || len(gids) == 0 {
 		return
 	}
 	mode := os.FileMode(0o640)
 	if isDir {
 		mode = 0o750
+	}
+	if strings.EqualFold(user, guestName) { // open to everybody anyway
+		mode |= 0o004
+		if isDir {
+			mode |= 0o001
+		}
 	}
 	gid := gids[0]
 	if fi, err := os.Stat(filepath.Dir(path)); err == nil && fi.Mode()&os.ModeSetgid != 0 {
@@ -268,7 +275,8 @@ func serve(dir string) error {
 	srv.SetPrimaryMode(smb.ShareOff)
 	srv.Encrypt = !c.NoEncrypt
 	srv.Store = st
-	srv.NTHashOf = ntHashOf(dir, c.CSTeam)
+	var guests atomic.Bool // the account guest exists only while there is a guest share
+	srv.NTHashOf = ntHashOf(dir, c.CSTeam, guests.Load)
 	srv.UserInfo = userToken
 	srv.LookupName = lookupName
 	srv.LookupID = lookupID
@@ -295,6 +303,7 @@ func serve(dir string) error {
 	apply := func(c Config) {
 		smb.SetOptions(smb.Options{Workgroup: c.Workgroup, Computer: c.Name, Trace: os.Getenv("CS_SMB_TRACE") == "1"})
 		var l []*smb.Share
+		guests.Store(slices.ContainsFunc(c.Shares, func(x Share) bool { return x.Mode == smb.ShareGuest }))
 		for _, x := range c.Shares {
 			if fi, err := os.Stat(x.Path); err != nil || !fi.IsDir() {
 				log.Printf("share %s skipped: %s is not a folder", x.Name, x.Path)

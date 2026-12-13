@@ -14,7 +14,7 @@ import (
 type Share struct {
 	Name  string `json:"name"`
 	Path  string `json:"path"`
-	Mode  string `json:"mode,omitempty"` // files (default, ACL) | read | root
+	Mode  string `json:"mode,omitempty"` // files (default, ACL) | read | root | guest
 	Snaps bool   `json:"snaps,omitempty"`
 }
 
@@ -126,7 +126,7 @@ func effective(dir string) (Config, error) {
 		if mode == "" {
 			mode = "files"
 		}
-		if mode == "files" || mode == "read" || mode == "root" { // no guest, no off
+		if mode == "files" || mode == "read" || mode == "root" || mode == "guest" { // not off
 			c.Shares = append(c.Shares, Share{Name: name, Path: path, Mode: mode, Snaps: snaps})
 		}
 	}

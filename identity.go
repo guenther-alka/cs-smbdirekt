@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cs-smbdirekt/osacct"
 )
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._@ -]{0,63}\$?$`)
@@ -102,12 +104,24 @@ func groupIDs(user string) []int {
 	return l
 }
 
-func userToken(_ context.Context, name string) (int, []int, bool) {
-	n, uid, ok := unixUser(name)
-	if !ok {
-		return 0, nil, false
+// guest: the fixed SMB account of cs-team (password "guest", shares of mode guest only); in Linux it is nobody.
+const guestName = "guest"
+
+// account4: name, uid and groups of an SMB account
+func account4(user string) (string, int, []int, bool) {
+	if strings.EqualFold(user, guestName) {
+		return guestName, nobodyID, []int{nobodyID}, true
 	}
-	return uid, groupIDs(n), true
+	n, uid, ok := unixUser(user)
+	if !ok {
+		return "", 0, nil, false
+	}
+	return n, uid, groupIDs(n), true
+}
+
+func userToken(_ context.Context, name string) (int, []int, bool) {
+	_, uid, gids, ok := account4(name)
+	return uid, gids, ok
 }
 
 func lookupName(ctx context.Context, name string) (int, bool, bool) {
@@ -201,8 +215,14 @@ type csAccount struct {
 }
 
 // ntHashOf: the NT hash of a user that exists in Linux
-func ntHashOf(dir, csteam string) func(context.Context, string) (string, bool) {
+func ntHashOf(dir, csteam string, guests func() bool) func(context.Context, string) (string, bool) {
 	return func(_ context.Context, name string) (string, bool) {
+		if strings.EqualFold(name, guestName) {
+			if !guests() {
+				return "", false
+			}
+			return osacct.NTHash(guestName), true
+		}
 		n, _, ok := unixUser(name)
 		if !ok {
 			return "", false
