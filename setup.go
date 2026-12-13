@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,9 +96,8 @@ func setup(file string) error {
 	}
 	for {
 		c.Listen = ask("listen address", orDef(c.Listen, ":445"))
-		l, err := net.Listen("tcp", c.Listen)
+		err := portFree(c.Listen)
 		if err == nil {
-			l.Close()
 			break
 		}
 		fmt.Printf("  %v\n", err)
@@ -120,6 +118,13 @@ func setup(file string) error {
 	c.Workgroup = ask("workgroup", orDef(c.Workgroup, "WORKGROUP"))
 	c.Admins = strings.FieldsFunc(ask("admins (user or @group, comma separated)", orDef(strings.Join(c.Admins, ","), "root")),
 		func(r rune) bool { return r == ',' || r == ' ' })
+
+	c.Discovery = ask("visible in the Windows network y/n", map[bool]string{true: "y", false: "n"}[c.Discovery || first]) == "y"
+	c.MacOS = ask("macOS support (Bonjour) y/n", map[bool]string{true: "y", false: "n"}[c.MacOS]) == "y"
+	if c.MacOS {
+		c.TimeMachine = strings.FieldsFunc(ask("Time Machine shares (names, comma separated, - = none)", strings.Join(c.TimeMachine, ",")),
+			func(r rune) bool { return r == ',' || r == ' ' })
+	}
 
 	if hasZFS() {
 		fmt.Println("ZFS: filesystems with sharesmb=on are shared automatically (zfs set sharesmb=on pool/fs).")

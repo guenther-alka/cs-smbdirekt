@@ -30,6 +30,9 @@ type Config struct {
 	CSTeam      string   // CSTEAM_DIR: cs-team data folder (CS_DIR)
 	CSTeamShare string   // CSTEAM_SHARE: name of the cs-team primary share, default share
 	Shares      []Share  // SHARE=name,mode,path (repeated)
+	Discovery   bool     // CS_SMB_DISCOVERY=1: Windows network discovery (WS-Discovery)
+	MacOS       bool     // CS_SMB_MACOS=1: Bonjour and Apple extensions
+	TimeMachine []string // CS_SMB_TIMEMACHINE: share names offered as Time Machine target
 }
 
 const dataDefault = "./cs-smbdirekt.data"
@@ -82,6 +85,12 @@ func loadConfig(file string) (Config, error) {
 			c.CSTeam = v
 		case "CSTEAM_SHARE":
 			c.CSTeamShare = v
+		case "CS_SMB_DISCOVERY":
+			c.Discovery = v == "1"
+		case "CS_SMB_MACOS":
+			c.MacOS = v == "1"
+		case "CS_SMB_TIMEMACHINE":
+			c.TimeMachine = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
 		case "SHARE":
 			f := strings.SplitN(v, ",", 3)
 			if len(f) != 3 || !shareName.MatchString(f[0]) || !validMode(f[1]) || f[2] == "" {
@@ -113,6 +122,9 @@ func saveConfig(file string, c Config) error {
 	} {
 		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 	}
+	onOff := map[bool]string{true: "1", false: "0"}
+	b.WriteString("# 1 = on: Windows network discovery, macOS (Bonjour); Time Machine = share names\n")
+	fmt.Fprintf(&b, "CS_SMB_DISCOVERY=%s\nCS_SMB_MACOS=%s\nCS_SMB_TIMEMACHINE=%s\n", onOff[c.Discovery], onOff[c.MacOS], strings.Join(c.TimeMachine, ","))
 	b.WriteString("# shares: SHARE=name,mode,path   mode: files (ACL), read, root, guest\n")
 	for _, s := range c.Shares {
 		fmt.Fprintf(&b, "SHARE=%s,%s,%s\n", s.Name, s.Mode, s.Path)

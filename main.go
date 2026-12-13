@@ -343,7 +343,7 @@ func serve(file string) error {
 				log.Printf("share %s skipped: %s is not a folder", x.Name, x.Path)
 				continue
 			}
-			sh := &smb.Share{Name: x.Name, Root: x.Path, Mode: x.Mode, Snaps: x.Snaps}
+			sh := &smb.Share{Name: x.Name, Root: x.Path, Mode: x.Mode, Snaps: x.Snaps, TM: tmShare(c, x)}
 			if x.Mode == smb.ShareFiles {
 				f := aclFile(c, x)
 				if acls[f] == nil {
@@ -355,11 +355,18 @@ func serve(file string) error {
 			log.Printf("share %s (%s) %s", x.Name, x.Mode, x.Path)
 		}
 		srv.SetShares(l)
+		srv.SetMac(c.MacOS, "Xserve", c.MacOS && len(c.TimeMachine) > 0)
+	}
+	if err := portFree(c.Listen); err != nil {
+		return err
 	}
 	apply(c)
 	if err := srv.Start(c.Listen); err != nil {
-		return fmt.Errorf("listen %s: %w (is another SMB server running?)", c.Listen, err)
+		return fmt.Errorf("listen %s: %w", c.Listen, err)
 	}
+	var disc discovery
+	disc.sync(c)
+	defer disc.close() // sends Bye
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve() }()
 	log.Printf("cs-smbdirekt %s listening on %s, encryption %v", version, c.Listen, srv.Encrypt)
@@ -390,6 +397,7 @@ func serve(file string) error {
 				}
 				admins = n.Admins
 				apply(n)
+				disc.sync(n)
 			}
 		}
 	}
