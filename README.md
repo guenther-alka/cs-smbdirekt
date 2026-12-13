@@ -3,7 +3,7 @@
 Standalone SMB server for Linux with optional **SMB Direct** (SMB over RDMA). One program and one text file with
 settings, meant for tests, guest access and as a simple alternative to Samba or ksmbd.
 
-**Status: experimental (0.1.0).** For testing and evaluation. Do not use for production data without your own backup.
+**Status: experimental (0.85.1).** For testing and evaluation. Do not use for production data without your own backup.
 Features, settings and file formats may change.
 
 Manual (PDF): [English](docs/cs-smbdirekt_manual_en.pdf) · [Deutsch](docs/cs-smbdirekt_handbuch_de.pdf)
@@ -30,6 +30,16 @@ RDMA (siw, rxe) is for testing only and was slower than TCP.
 
 Linux x86-64 (tested: Debian 12), root, TCP port 445 free (stop Samba, ksmbd or the SMB server of cs-team). For SMB
 Direct: `rdma-core librdmacm1 libibverbs1 iproute2` and an RDMA adapter or software driver. Optional: OpenZFS.
+
+## Download
+
+[Releases](https://github.com/guenther-alka/cs-smbdirekt/releases), Linux x86-64:
+
+- `cs-smbdirekt-linux-amd64` with SMB Direct (glibc 2.36 or later, e.g. Debian 12; packages `librdmacm1 libibverbs1`)
+- `cs-smbdirekt-linux-amd64-tcp` static, TCP only
+- `checksums.sha256`
+
+The version number follows cs-team.
 
 ## Build and start
 

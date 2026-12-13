@@ -29,7 +29,7 @@ import (
 	"cs-smbdirekt/store"
 )
 
-const version = "0.1.0"
+const version = "0.85.1"
 
 const usage = `cs-smbdirekt %s  [-c file.cfg] [command]
   (no command)                           run the server; first start: setup
