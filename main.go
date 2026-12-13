@@ -317,6 +317,8 @@ func serve(dir string) error {
 	if err := srv.Start(c.Listen); err != nil {
 		return fmt.Errorf("listen %s: %w (is another SMB server running?)", c.Listen, err)
 	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
 	log.Printf("cs-smbdirekt %s listening on %s, encryption %v", version, c.Listen, srv.Encrypt)
 
 	sig := make(chan os.Signal, 1)
@@ -325,6 +327,9 @@ func serve(dir string) error {
 	tick := time.NewTicker(5 * time.Second)
 	for {
 		select {
+		case err := <-served:
+			smb.FlushAclStores()
+			return err
 		case <-sig:
 			srv.Close()
 			smb.FlushAclStores()

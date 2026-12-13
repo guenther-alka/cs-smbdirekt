@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 )
 
 type Share struct {
@@ -140,7 +139,7 @@ func effective(dir string) (Config, error) {
 
 // aclFile: where the ACLs of a share are stored (same places as cs-team)
 func aclFile(c Config, sh Share) string {
-	if c.CSTeam != "" && strings.EqualFold(filepath.Clean(sh.Path), c.CSTeam) && sh.Path == c.CSTeam {
+	if c.CSTeam != "" && filepath.Clean(sh.Path) == c.CSTeam {
 		return filepath.Join(c.CSTeam, ".csteam", "acl", "@primary.json")
 	}
 	return filepath.Join(sh.Path, ".csteam", "acl.json")
