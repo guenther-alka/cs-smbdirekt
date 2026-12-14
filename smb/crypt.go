@@ -127,6 +127,14 @@ func (c *conn) encrypted(sessID uint64) bool {
 	return c.decKey(sessID) != nil
 }
 
+// willSeal: seal wird eine Antwort dieser Sitzung verschluesseln (gleiche Bedingung wie dort).
+func (c *conn) willSeal(sessID uint64) bool {
+	c.own().mu.Lock()
+	defer c.own().mu.Unlock()
+	s, _ := c.getSess(sessID)
+	return s != nil && s.enc != nil
+}
+
 // seal: Antwort verschluesseln, wenn ihre Sitzung verschluesselt ist. Negotiate und SessionSetup
 // bleiben im Klartext (die Erfolgsantwort des SessionSetup kennt der Client erst danach), ausser die
 // Anfrage kam selbst verschluesselt (force, z.B. erneute Anmeldung). Signaturen der inneren

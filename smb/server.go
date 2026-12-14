@@ -311,7 +311,7 @@ func (s *Server) handleConn(c net.Conn) {
 	// endet dann am naechsten ReadFull.
 	// out wird nie geschlossen (ChangeNotify-Antworten kommen auch aus anderen Verbindungen, notify.go);
 	// done beendet den Sender, danach verwirft send still.
-	out := make(chan []byte, 16)
+	out := make(chan net.Buffers, 16)
 	done := make(chan struct{})
 	wdone := make(chan struct{})
 	go func() {
@@ -319,7 +319,7 @@ func (s *Server) handleConn(c net.Conn) {
 		for {
 			select {
 			case resp := <-out:
-				if _, err := c.Write(resp); err != nil {
+				if _, err := resp.WriteTo(c); err != nil {
 					c.Close()
 					return
 				}
@@ -337,9 +337,15 @@ func (s *Server) handleConn(c net.Conn) {
 	sem := make(chan struct{}, parallelIO)
 	var fail sync.Once
 	sendRaw := func(resp []byte) {
-		frame := make([]byte, 4+len(resp)) // Laenge + Nachricht in einem Write (ein Syscall statt zwei)
-		binary.BigEndian.PutUint32(frame[:4], uint32(len(resp)))
-		copy(frame[4:], resp)
+		// Laenge + Nachricht in einem Syscall. TCP: writev ohne Kopie. Sonst (SMB Direct, smbd.Conn.Write
+		// verlangt genau einen Rahmen je Write): beides in einen Puffer kopieren.
+		var frame net.Buffers
+		if _, tcp := c.(*net.TCPConn); tcp {
+			frame = net.Buffers{binary.BigEndian.AppendUint32(nil, uint32(len(resp))), resp}
+		} else {
+			b := binary.BigEndian.AppendUint32(make([]byte, 0, 4+len(resp)), uint32(len(resp)))
+			frame = net.Buffers{append(b, resp...)}
+		}
 		select {
 		case out <- frame:
 		case <-done:
@@ -548,8 +554,12 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 			}
 		}
 		// Arbeitskopie: verwandte Werte einsetzen, NextCommand fuer die Befehlslogik loeschen
-		el := make([]byte, len(raw))
-		copy(el, raw)
+		// Einzelne Nachricht (kein Compound): keine Kopie, msg gehoert allein dieser Anfrage (spart bei Write 1 MB)
+		el := raw[:len(raw):len(raw)]
+		if off != 0 || next != 0 {
+			el = make([]byte, len(raw))
+			copy(el, raw)
+		}
 		binary.LittleEndian.PutUint32(el[20:24], 0)
 		cmd := binary.LittleEndian.Uint16(el[12:14])
 		if related {
@@ -627,6 +637,9 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		off = end
 	}
 	// verketten: alle ausser dem letzten auf 8 Byte auffuellen, NextCommand setzen, dann je Element signieren
+	// Verschluesselte Anfrage mit verschluesselter Antwort: seal() loescht die Signaturen (AES-GCM
+	// authentifiziert), also gar nicht erst rechnen. Ausnahme Logoff: Sitzung weg -> Klartext, signiert.
+	sealed := enc && len(resps) > 0 && len(resps[0]) >= 64 && cn.willSeal(binary.LittleEndian.Uint64(resps[0][40:48]))
 	var out []byte
 	for i, r := range resps {
 		if i < len(resps)-1 {
@@ -634,7 +647,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 			binary.LittleEndian.PutUint32(r[20:24], uint32(len(r)))
 		}
 		// Negotiate und Zwischenantworten (STATUS_PENDING, MS-SMB2 3.3.4.1.1) bleiben unsigniert
-		if binary.LittleEndian.Uint16(r[12:14]) != cmdNegotiate && binary.LittleEndian.Uint32(r[8:12]) != statusPending && !skipSign[i] {
+		if !sealed && binary.LittleEndian.Uint16(r[12:14]) != cmdNegotiate && binary.LittleEndian.Uint32(r[8:12]) != statusPending && !skipSign[i] {
 			key := cn.signKey(binary.LittleEndian.Uint64(r[40:48]))
 			if key == nil {
 				key = logoffKeys[i]
@@ -642,6 +655,9 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 			if key != nil {
 				signMsg(r, key)
 			}
+		}
+		if len(resps) == 1 {
+			return r, "" // ohne Kopie (spart bei Read 1 MB)
 		}
 		out = append(out, r...)
 	}

@@ -29,6 +29,35 @@ Manual (PDF): [English](https://www.napp-it.org/pdf/cs-smbdirekt_manual_en.pdf) 
 Not tested: RDMA hardware, connection aborts, long runs. Over TCP it is considerably slower than ksmbd; software
 RDMA (siw, rxe) is for testing only and was slower than TCP.
 
+## Performance
+
+Two VMs (Debian 12, 4 vCPU, virtio), 1 GB file on a RAM disk, Linux client, 14 December 2026. MB/s, rounded. The
+values show ratios, not the performance of real hardware.
+
+| Mode | Write | Read |
+|---|---|---|
+| TCP, encrypted (default) | 360-390 | 420-450 |
+| TCP, signed only | 130-150 | 160 |
+| TCP, no signing, no encryption | 655-735 | 835-1000 |
+| SMB Direct iWARP (siw), encrypted | 81 | 93 |
+| SMB Direct iWARP (siw), signed only | 64 | 86 |
+| SMB Direct iWARP (siw), unprotected | 141 | 194 |
+
+SMB Direct was measured with software RDMA only, this says nothing about RDMA adapters. With the Linux client it only
+makes sense unprotected (`CS_SMB_RDMA_PLAIN=1`, isolated networks).
+
+**More throughput with `GOGC=400`** (less frequent memory cleanup, needs more memory, amount not measured), measured
+with server and client swapped:
+
+| TCP, write / read | default | `GOGC=400` |
+|---|---|---|
+| encrypted | 326 / 376 | 442 / 517 |
+| no signing, no encryption | 692 / 805 | 822 / 1212 |
+
+```
+GOGC=400 ./cs-smbdirekt serve
+```
+
 ## Requirements
 
 Linux x86-64 (tested: Debian 12), root, TCP port 445 free (stop Samba, ksmbd or the SMB server of cs-team). For SMB
