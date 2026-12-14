@@ -6,7 +6,7 @@ settings, meant for tests, guest access and as a simple alternative to Samba or 
 The same SMB server is part of [cs-team](https://github.com/guenther-alka/cs-team), there with an LDAP server as user
 management and optionally a cloud for teams, see [below](#the-same-smb-server-in-cs-team).
 
-**Status: experimental (0.85.1).** For testing and evaluation. Do not use for production data without your own backup.
+**Status: experimental (0.85.2).** For testing and evaluation. Do not use for production data without your own backup.
 Features, settings and file formats may change.
 
 Manual (PDF): [English](https://www.napp-it.org/pdf/cs-smbdirekt_manual_en.pdf) · [Deutsch](https://www.napp-it.org/pdf/cs-smbdirekt_handbuch_de.pdf)
@@ -26,37 +26,29 @@ Manual (PDF): [English](https://www.napp-it.org/pdf/cs-smbdirekt_manual_en.pdf) 
 | Guest account `guest` / `guest`, always active | tested |
 | WS-Discovery, Bonjour, Time Machine | built, untested |
 
-Not tested: RDMA hardware, connection aborts, long runs. Over TCP it is considerably slower than ksmbd; software
+Not tested: RDMA hardware, connection aborts, long runs. Over TCP it was slower than ksmbd (earlier run, see manual); software
 RDMA (siw, rxe) is for testing only and was slower than TCP.
 
 ## Performance
 
-Two VMs (Debian 12, 4 vCPU, virtio), 1 GB file on a RAM disk, Linux client, 14 December 2026. MB/s, rounded. The
-values show ratios, not the performance of real hardware.
+Two VMs (Debian 12, 4 vCPU, virtio), 1 GB file on a RAM disk, Linux client, 14 December 2026. MB/s write / read,
+rounded. The values show ratios, not the performance of real hardware.
 
-| Mode | Write | Read |
+| Mode | 0.85.1 | 0.85.2 |
 |---|---|---|
-| TCP, encrypted (default) | 360-390 | 420-450 |
-| TCP, signed only | 130-150 | 160 |
-| TCP, no signing, no encryption | 655-735 | 835-1000 |
-| SMB Direct iWARP (siw), encrypted | 81 | 93 |
-| SMB Direct iWARP (siw), signed only | 64 | 86 |
-| SMB Direct iWARP (siw), unprotected | 141 | 194 |
+| TCP, encrypted (default) | 380 / 193 | 544 / 663 |
+| TCP, signed only | 142 / 139 | 172 / 181 |
+| TCP, no signing, no encryption | 493 / 685 | 841 / 1252 |
+| SMB Direct iWARP (siw), encrypted | 80 / 83 | 92 / 110 |
+| SMB Direct iWARP (siw), signed only | 63 / 84 | 69 / 95 |
+| SMB Direct iWARP (siw), unprotected | 138 / 203 | 151 / 216 |
 
 SMB Direct was measured with software RDMA only, this says nothing about RDMA adapters. With the Linux client it only
 makes sense unprotected (`CS_SMB_RDMA_PLAIN=1`, isolated networks).
 
-**More throughput with `GOGC=400`** (less frequent memory cleanup, needs more memory, amount not measured), measured
-with server and client swapped:
-
-| TCP, write / read | default | `GOGC=400` |
-|---|---|---|
-| encrypted | 326 / 376 | 442 / 517 |
-| no signing, no encryption | 692 / 805 | 822 / 1212 |
-
-```
-GOGC=400 ./cs-smbdirekt serve
-```
+New in 0.85.2: fewer memory copies for encryption and RDMA, AES-NI for signing, buffers are reused, memory is cleaned
+up less often (`GOGC=400`; the environment variable `GOGC` takes precedence). Peak memory with four parallel copies was
+28-71 MB (0.85.1: 35-66 MB).
 
 ## Requirements
 
@@ -71,7 +63,7 @@ Direct: `rdma-core librdmacm1 libibverbs1 iproute2` and an RDMA adapter or softw
 - `cs-smbdirekt-linux-amd64-tcp` static, TCP only
 - `checksums.sha256`
 
-The version number follows cs-team.
+The first two parts of the version number follow cs-team.
 
 ## Build and start
 

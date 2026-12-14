@@ -928,9 +928,13 @@ func (c *conn) handleRead(msg []byte, h parsedHeader) []byte {
 	if c.ioConflict(of, req.offset, req.length, false) {
 		return fail(cmdRead, statusFileLockConflict, h)
 	}
+	if channel != channelNone { // SMB Direct: die Datei wird direkt in den RDMA-Puffer gelesen
+		return c.rdmaReadReply(msg, of, req.offset, req.length, h)
+	}
 	// 0.82.7: Antwort in einem Stueck (Header 64 + Lesekopf 16 + Daten), die Daten werden direkt hineingelesen -
 	// vorher drei grosse Puffer und zwei Kopien je Anfrage (buf, readBody, append).
-	resp := make([]byte, 64+16+int(req.length))
+	resp := getBuf(64 + 16 + int(req.length))
+	clear(resp[:64+16])
 	n, err := of.f.ReadAt(resp[64+16:], int64(req.offset))
 	if n == 0 && err != nil && err != io.EOF {
 		return fail(cmdRead, statusAccessDenied, h)
@@ -939,9 +943,6 @@ func (c *conn) handleRead(msg []byte, h parsedHeader) []byte {
 		return fail(cmdRead, statusEndOfFile, h)
 	}
 	of.audRead.Store(true)
-	if channel != channelNone {
-		return c.rdmaReadReply(msg, resp[64+16:64+16+n], h)
-	}
 	copy(resp, header(cmdRead, statusSuccess, h.messageID, h.treeID, h.sessionID))
 	b := resp[64:]
 	binary.LittleEndian.PutUint16(b[0:2], 17)
@@ -979,19 +980,39 @@ func (c *conn) handleWrite(msg []byte, h parsedHeader) []byte {
 	if of.f == nil {
 		return fail(cmdWrite, statusInvalidHandle, h)
 	}
-	if binary.LittleEndian.Uint32(msg[64+32:]) != channelNone { // SMB Direct: the data is in client memory
-		data, ok := c.rdmaWriteData(msg)
-		if !ok {
+	var direct rdmaConn // SMB Direct: die Daten liegen im Speicher des Clients
+	var desc []byte
+	length := len(req.data)
+	if binary.LittleEndian.Uint32(msg[64+32:]) != channelNone {
+		var ok bool
+		direct, desc, ok = c.channelDesc(msg, 32, 40)
+		length = int(binary.LittleEndian.Uint32(msg[64+36:])) // RemainingBytes
+		if !ok || length <= 0 || length > maxIO {
 			return fail(cmdWrite, statusInvalidParameter, h)
 		}
-		req.data = data
 	}
-	if c.ioConflict(of, req.offset, uint32(len(req.data)), true) {
+	if c.ioConflict(of, req.offset, uint32(length), true) {
 		return fail(cmdWrite, statusFileLockConflict, h)
 	}
-	n, err := of.f.WriteAt(req.data, int64(req.offset))
-	if err != nil {
-		return fail(cmdWrite, statusAccessDenied, h)
+	n := length
+	if direct != nil {
+		var ferr error // direkt aus dem RDMA-Puffer in die Datei
+		err := direct.RDMARead(length, desc, func(off int, b []byte) error {
+			_, ferr = of.f.WriteAt(b, int64(req.offset)+int64(off))
+			return ferr
+		})
+		if ferr != nil {
+			return fail(cmdWrite, statusAccessDenied, h)
+		}
+		if err != nil {
+			log.Printf("smb direct: read from client: %v", err)
+			return fail(cmdWrite, statusInvalidParameter, h)
+		}
+	} else {
+		var err error
+		if n, err = of.f.WriteAt(req.data, int64(req.offset)); err != nil {
+			return fail(cmdWrite, statusAccessDenied, h)
+		}
 	}
 	of.written.Store(true)
 	if req.thru || of.writeThru { // Write-through (SMB2_WRITEFLAG_WRITE_THROUGH / FILE_WRITE_THROUGH): erst nach fsync antworten

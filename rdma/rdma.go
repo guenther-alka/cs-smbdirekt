@@ -259,49 +259,57 @@ func (c *Conn) Send(b []byte, invalidate uint32) error {
 	})
 }
 
-func (c *Conn) transfer(p []byte, addr uint64, rkey uint32, write C.int) error {
-	if len(p) == 0 || len(p) > dataSize {
-		return errors.New("rdma: bad transfer size")
+// transfer: RDMA read or write through a registered buffer. fill (write) provides the data in the
+// buffer and says how much, use (read) takes it from there; no copy in between.
+func (c *Conn) transfer(n int, addr uint64, rkey uint32, write C.int, fill func([]byte) (int, error), use func([]byte) error) (int, error) {
+	if n <= 0 || n > dataSize {
+		return 0, errors.New("rdma: bad transfer size")
 	}
 	var i int
 	select {
 	case i = <-c.data:
 	case <-c.done:
-		return c.err
+		return 0, c.err
 	}
 	defer func() { c.data <- i }()
 	var mem []byte
+	got := n
 	err := c.use(func() error {
 		if err := rcErr("rdma register", C.rd_buffer(c.c, C.int(i))); err != nil {
 			return err
 		}
 		bufs := unsafe.Slice(c.c.bbuf, dataBuffers)
-		mem = unsafe.Slice((*byte)(unsafe.Pointer(bufs[i])), len(p))
+		mem = unsafe.Slice((*byte)(unsafe.Pointer(bufs[i])), n)
 		if write != 0 {
-			copy(mem, p)
+			var err error
+			if got, err = fill(mem); err != nil || got <= 0 {
+				got = 0
+				return err
+			}
 		}
-		return rcErr("rdma post", C.rd_post_rdma(c.c, C.int(i), C.int(len(p)), C.uint64_t(addr), C.uint32_t(rkey), write))
+		return rcErr("rdma post", C.rd_post_rdma(c.c, C.int(i), C.int(got), C.uint64_t(addr), C.uint32_t(rkey), write))
 	})
-	if err != nil {
-		return err
+	if err != nil || got == 0 {
+		return 0, err
 	}
 	select {
 	case <-c.res[i]:
 	case <-c.done:
-		return c.err
+		return 0, c.err
 	}
 	if write != 0 {
-		return nil
+		return got, nil
 	}
-	return c.use(func() error { copy(p, mem); return nil })
+	return got, c.use(func() error { return use(mem) })
 }
 
-func (c *Conn) ReadRemote(dst []byte, addr uint64, rkey uint32) error {
-	return c.transfer(dst, addr, rkey, 0)
+func (c *Conn) ReadRemote(n int, addr uint64, rkey uint32, use func([]byte) error) error {
+	_, err := c.transfer(n, addr, rkey, 0, nil, use)
+	return err
 }
 
-func (c *Conn) WriteRemote(src []byte, addr uint64, rkey uint32) error {
-	return c.transfer(src, addr, rkey, 1)
+func (c *Conn) WriteRemote(n int, addr uint64, rkey uint32, fill func([]byte) (int, error)) (int, error) {
+	return c.transfer(n, addr, rkey, 1, fill, nil)
 }
 
 func (c *Conn) RemoteAddr() net.Addr { return c.remote }

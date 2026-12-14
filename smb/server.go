@@ -319,10 +319,12 @@ func (s *Server) handleConn(c net.Conn) {
 		for {
 			select {
 			case resp := <-out:
+				last := resp[len(resp)-1] // WriteTo verbraucht die Liste
 				if _, err := resp.WriteTo(c); err != nil {
 					c.Close()
 					return
 				}
+				putBuf(last) // grosse Antwort ist raus: Puffer wiederverwenden
 			case <-done:
 				return
 			}
@@ -343,8 +345,9 @@ func (s *Server) handleConn(c net.Conn) {
 		if _, tcp := c.(*net.TCPConn); tcp {
 			frame = net.Buffers{binary.BigEndian.AppendUint32(nil, uint32(len(resp))), resp}
 		} else {
-			b := binary.BigEndian.AppendUint32(make([]byte, 0, 4+len(resp)), uint32(len(resp)))
+			b := binary.BigEndian.AppendUint32(getBuf(4 + len(resp))[:0], uint32(len(resp)))
 			frame = net.Buffers{append(b, resp...)}
+			putBuf(resp)
 		}
 		select {
 		case out <- frame:
@@ -354,7 +357,13 @@ func (s *Server) handleConn(c net.Conn) {
 	}
 	// send: Antwort, bei verschluesselter Sitzung im Transform-Header (crypt.go); force = die
 	// Anfrage kam verschluesselt, dann auch Negotiate/SessionSetup-Antworten verschluesseln
-	send := func(resp []byte, force bool) { sendRaw(cn.seal(resp, force)) }
+	send := func(resp []byte, force bool) {
+		sealed := cn.seal(resp, force)
+		if len(resp) > 0 && len(sealed) > 0 && &sealed[0] != &resp[0] {
+			putBuf(resp) // verschluesselt in einen neuen Puffer, der Klartext wird frei
+		}
+		sendRaw(sealed)
+	}
 	cn.send = func(resp []byte) { send(resp, false) } // asynchrone Antworten (notify.go, lockwait.go)
 	defer func() { wg.Wait(); s.liveDel(cn); cn.closeAll(); close(done); <-wdone }()
 	for {
@@ -373,7 +382,9 @@ func (s *Server) handleConn(c net.Conn) {
 			drop(fmt.Sprintf("bad frame len %d", n))
 			return
 		}
-		msg := make([]byte, n)
+		// 16 Byte Reserve: transformOpen haengt dort das Tag an und entschluesselt an Ort und Stelle
+		msg := getBuf(int(n) + 16)[:n]
+		full := msg
 		if _, err := io.ReadFull(c, msg); err != nil {
 			drop("read msg: " + err.Error())
 			return
@@ -432,6 +443,7 @@ func (s *Server) handleConn(c net.Conn) {
 					}
 					send(resp, enc)
 				}
+				putBuf(full) // Read/Write auf Dateien halten nichts von der Anfrage fest
 			}(msg, enc)
 			continue
 		}

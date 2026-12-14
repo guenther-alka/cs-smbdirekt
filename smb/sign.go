@@ -102,7 +102,10 @@ func cmac(key, msg []byte) [16]byte {
 	// IV 0. crypto/cipher's CBC nutzt AES-NI in einer Assemblerschleife - deutlich schneller als
 	// blk.Encrypt je 16 Byte (Durchsatz bei 1-MB-Reads/Writes, die jede Nachricht voll signieren).
 	var x [16]byte
-	if full := msg[:(n-1)*16]; len(full) > 0 {
+	if full := msg[:(n-1)*16]; len(full) > 0 && useAsm && len(key) == 16 {
+		rk := expandKey128(key) // 0.85.2: eigene AES-NI-Schleife, Go hat fuer amd64 kein CBC in Assembler
+		cbcMac(&rk, &x, full)
+	} else if len(full) > 0 {
 		cbc := cipher.NewCBCEncrypter(blk, x[:])
 		var scratch [16 << 10]byte
 		for len(full) > 0 {
@@ -122,6 +125,51 @@ func cmac(key, msg []byte) [16]byte {
 	return x
 }
 
+// sbox, expandKey128: AES-128-Schluesselfahrplan (FIPS 197) fuer cbcMac.
+var sbox = func() (s [256]byte) {
+	rot := func(b byte, n uint) byte { return b<<n | b>>(8-n) }
+	p, q := byte(1), byte(1)
+	for {
+		if p&0x80 != 0 {
+			p ^= p<<1 ^ 0x1b
+		} else {
+			p ^= p << 1
+		}
+		q ^= q << 1
+		q ^= q << 2
+		q ^= q << 4
+		if q&0x80 != 0 {
+			q ^= 0x09
+		}
+		s[p] = q ^ rot(q, 1) ^ rot(q, 2) ^ rot(q, 3) ^ rot(q, 4) ^ 0x63
+		if p == 1 {
+			break
+		}
+	}
+	s[0] = 0x63
+	return
+}()
+
+func expandKey128(key []byte) (rk [176]byte) {
+	copy(rk[:16], key)
+	rcon := byte(1)
+	for i := 16; i < 176; i += 4 {
+		t := [4]byte{rk[i-4], rk[i-3], rk[i-2], rk[i-1]}
+		if i%16 == 0 {
+			t = [4]byte{sbox[t[1]] ^ rcon, sbox[t[2]], sbox[t[3]], sbox[t[0]]}
+			if rcon&0x80 != 0 {
+				rcon = rcon<<1 ^ 0x1b
+			} else {
+				rcon <<= 1
+			}
+		}
+		for j := 0; j < 4; j++ {
+			rk[i+j] = rk[i-16+j] ^ t[j]
+		}
+	}
+	return
+}
+
 // signMsg: setzt SMB2_FLAGS_SIGNED und die AES-CMAC-Signatur (Signaturfeld 48:64 beim Rechnen = 0).
 func signMsg(msg, key []byte) {
 	if len(msg) < 64 {
@@ -135,16 +183,16 @@ func signMsg(msg, key []byte) {
 	copy(msg[48:64], s[:])
 }
 
-// verifyMsg: prueft die Signatur einer signierten Anfrage (msg wird nicht veraendert).
+// verifyMsg: prueft die Signatur einer signierten Anfrage. Ohne Kopie: das Signaturfeld wird zum
+// Rechnen kurz genullt und danach wiederhergestellt (msg gehoert allein dieser Anfrage).
 func verifyMsg(msg, key []byte) bool {
 	if len(msg) < 64 {
 		return false
 	}
-	c := make([]byte, len(msg))
-	copy(c, msg)
-	for i := 48; i < 64; i++ {
-		c[i] = 0
-	}
-	s := cmac(key, c)
+	var sig [16]byte
+	copy(sig[:], msg[48:64])
+	clear(msg[48:64])
+	s := cmac(key, msg)
+	copy(msg[48:64], sig[:])
 	return subtle.ConstantTimeCompare(s[:], msg[48:64]) == 1
 }

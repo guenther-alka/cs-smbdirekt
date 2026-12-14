@@ -32,8 +32,15 @@ func (f *fake) Send(b []byte, _ uint32) error {
 		return io.ErrClosedPipe
 	}
 }
-func (f *fake) ReadRemote(d []byte, a uint64, _ uint32) error  { copy(d, f.mem[a:]); return nil }
-func (f *fake) WriteRemote(s []byte, a uint64, _ uint32) error { copy(f.mem[a:], s); return nil }
+func (f *fake) ReadRemote(n int, a uint64, _ uint32, use func([]byte) error) error {
+	return use(append([]byte(nil), f.mem[a:a+uint64(n)]...))
+}
+func (f *fake) WriteRemote(n int, a uint64, _ uint32, fill func([]byte) (int, error)) (int, error) {
+	b := make([]byte, n)
+	got, err := fill(b)
+	copy(f.mem[a:], b[:got])
+	return got, err
+}
 func (f *fake) RemoteAddr() net.Addr                           { return &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1} }
 func (f *fake) LocalAddr() net.Addr                            { return &net.TCPAddr{} }
 func (f *fake) Close() error {
@@ -119,6 +126,14 @@ func TestFragmentsAndCredits(t *testing.T) {
 	}
 }
 
+// from: fill function that delivers src; into: use function that collects into dst
+func from(src []byte) func(int, []byte) (int, error) {
+	return func(off int, b []byte) (int, error) { return copy(b, src[off:]), nil }
+}
+func into(dst []byte) func(int, []byte) error {
+	return func(off int, b []byte) error { copy(dst[off:], b); return nil }
+}
+
 func TestDescriptors(t *testing.T) {
 	c, f := open(t)
 	defer c.Close()
@@ -130,14 +145,19 @@ func TestDescriptors(t *testing.T) {
 	le.PutUint32(desc[12:], 2<<20)
 	le.PutUint64(desc[16:], 100+2<<20)
 	le.PutUint32(desc[28:], 1<<20)
-	if err := c.RDMAWrite(src, desc); err != nil || !bytes.Equal(f.mem[100:100+len(src)], src) {
+	if n, err := c.RDMAWrite(len(src), desc, from(src)); err != nil || n != len(src) || !bytes.Equal(f.mem[100:100+len(src)], src) {
 		t.Fatal("write", err)
 	}
 	dst := make([]byte, len(src))
-	if err := c.RDMARead(dst, desc); err != nil || !bytes.Equal(dst, src) {
+	if err := c.RDMARead(len(dst), desc, into(dst)); err != nil || !bytes.Equal(dst, src) {
 		t.Fatal("read", err)
 	}
-	if c.RDMAWrite(make([]byte, 4<<20), desc) == nil || c.RDMAWrite(src, desc[:5]) == nil {
+	if n, err := c.RDMAWrite(len(src), desc, from(src[:1500000])); err != nil || n != 1500000 {
+		t.Fatal("end of file", n, err)
+	}
+	_, e1 := c.RDMAWrite(4<<20, desc, from(make([]byte, 4<<20)))
+	_, e2 := c.RDMAWrite(len(src), desc[:5], from(src))
+	if e1 == nil || e2 == nil {
 		t.Fatal("bad descriptors accepted")
 	}
 }

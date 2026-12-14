@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime/debug"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -29,7 +30,7 @@ import (
 	"cs-smbdirekt/store"
 )
 
-const version = "0.85.1"
+const version = "0.85.2"
 
 const usage = `cs-smbdirekt %s  [-c file.cfg] [command]
   (no command)                           run the server; first start: setup
@@ -45,6 +46,11 @@ Settings: cs-smbdirekt.cfg next to the program.
 `
 
 func main() {
+	// Weniger Aufraeumarbeit des Speichers (grosse Puffer je Anfrage): gemessen bis 50 % mehr Durchsatz.
+	// Die Umgebungsvariable GOGC geht vor.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(400)
+	}
 	file := flag.String("c", defaultCfg(), "settings file")
 	flag.Usage = func() { fmt.Fprintf(os.Stderr, usage, version) }
 	flag.Parse()

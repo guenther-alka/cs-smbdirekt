@@ -5,6 +5,7 @@ package smb
 
 import (
 	"encoding/binary"
+	"io"
 	"log"
 )
 
@@ -12,8 +13,9 @@ import (
 type rdmaConn interface {
 	MaxIO() uint32      // largest RDMA read/write of this connection
 	MaxMessage() uint32 // largest message the client can buffer (without RDMA)
-	RDMARead(dst, desc []byte) error
-	RDMAWrite(src, desc []byte) error
+	// ohne Zwischenpuffer: use bekommt die gelesenen Daten, fill fuellt den RDMA-Puffer (weniger = Ende)
+	RDMARead(n int, desc []byte, use func(off int, b []byte) error) error
+	RDMAWrite(n int, desc []byte, fill func(off int, b []byte) (int, error)) (int, error)
 	Invalidate(messageID uint64, desc []byte)
 }
 
@@ -70,36 +72,37 @@ func (c *conn) announceInvalidate(msg []byte, at, info int) {
 	}
 }
 
-// rdmaWriteData: the data of an SMB2 WRITE that the client offers in its memory
-func (c *conn) rdmaWriteData(msg []byte) ([]byte, bool) {
-	r, desc, ok := c.channelDesc(msg, 32, 40)
-	n := binary.LittleEndian.Uint32(msg[64+36:]) // RemainingBytes
-	if !ok || n == 0 || n > maxIO {
-		return nil, false
-	}
-	data := make([]byte, n)
-	if err := r.RDMARead(data, desc); err != nil {
-		log.Printf("smb direct: read from client: %v", err)
-		return nil, false
-	}
-	return data, true
-}
-
-// rdmaReadReply: put data into the client memory; the reply carries only the count (DataRemaining)
-func (c *conn) rdmaReadReply(msg, data []byte, h parsedHeader) []byte {
+// rdmaReadReply: read the file straight into the client memory; the reply carries only the count (DataRemaining)
+func (c *conn) rdmaReadReply(msg []byte, of *openFile, offset uint64, length uint32, h parsedHeader) []byte {
 	r, desc, ok := c.channelDesc(msg, 36, 44)
 	if !ok {
 		return fail(cmdRead, statusInvalidParameter, h)
 	}
-	if err := r.RDMAWrite(data, desc); err != nil {
+	var ferr error
+	n, err := r.RDMAWrite(int(length), desc, func(off int, b []byte) (int, error) {
+		n, e := of.f.ReadAt(b, int64(offset)+int64(off))
+		if n == 0 && e != nil && e != io.EOF {
+			ferr = e
+			return 0, e
+		}
+		return n, nil
+	})
+	if ferr != nil && n == 0 {
+		return fail(cmdRead, statusAccessDenied, h)
+	}
+	if err != nil {
 		log.Printf("smb direct: write to client: %v", err)
 		return fail(cmdRead, statusUnexpectedIOError, h)
 	}
+	if n == 0 {
+		return fail(cmdRead, statusEndOfFile, h)
+	}
+	of.audRead.Store(true)
 	resp := make([]byte, 64+16)
 	copy(resp, header(cmdRead, statusSuccess, h.messageID, h.treeID, h.sessionID))
 	b := resp[64:]
 	binary.LittleEndian.PutUint16(b[0:2], 17)
 	b[2] = 64 + 16
-	binary.LittleEndian.PutUint32(b[8:12], uint32(len(data))) // DataRemaining
+	binary.LittleEndian.PutUint32(b[8:12], uint32(n)) // DataRemaining
 	return resp
 }

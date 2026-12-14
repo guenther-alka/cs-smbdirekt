@@ -18,10 +18,12 @@ import (
 // Link: reliable, ordered RDMA connection. Recv reposts the receive buffer before it returns.
 type Link interface {
 	Recv() ([]byte, error)
-	// Send blocks until a send buffer is free; invalidate != 0: remote invalidation of that token
+	// Send blocks until a send buffer is free and does not keep b; invalidate != 0: remote invalidation of that token
 	Send(b []byte, invalidate uint32) error
-	ReadRemote(dst []byte, addr uint64, rkey uint32) error
-	WriteRemote(src []byte, addr uint64, rkey uint32) error
+	// Transfers of up to maxReadWr through a registered buffer of the link, without a copy in between:
+	// use gets the data read from the peer; fill writes into the buffer and returns how much to send.
+	ReadRemote(n int, addr uint64, rkey uint32, use func(b []byte) error) error
+	WriteRemote(n int, addr uint64, rkey uint32, fill func(b []byte) (int, error)) (int, error)
 	RemoteAddr() net.Addr
 	LocalAddr() net.Addr
 	Close() error
@@ -37,6 +39,9 @@ const (
 	dataOffset  = 24
 	flagRespond = 0x0001
 )
+
+// packets: send messages are built here (Send copies them)
+var packets = sync.Pool{New: func() any { return new([PacketSize]byte) }}
 
 type Conn struct {
 	link Link
@@ -158,9 +163,12 @@ func (c *Conn) receive() {
 		}
 		var bad error
 		if n > 0 {
-			if len(c.partial)+n+remaining > maxFrag || c.queued > 8*maxFrag {
+			if len(c.partial)+n+remaining > maxFrag+4 || c.queued > 8*maxFrag {
 				bad = errors.New("smbd: message too large")
 			} else {
+				if c.partial == nil { // 4 bytes in front for the frame length, room for the announced rest
+					c.partial = make([]byte, 4, 4+max(n, min(n+remaining, maxReadWr+1<<16)))
+				}
 				c.partial = append(c.partial, m[off:off+n]...)
 				if remaining == 0 {
 					c.queue = append(c.queue, c.partial)
@@ -224,7 +232,10 @@ func (c *Conn) transmit(data []byte, remaining int, invalidate uint32) error {
 	if len(data) > 0 {
 		n = dataOffset + len(data)
 	}
-	m := make([]byte, n)
+	p := packets.Get().(*[PacketSize]byte)
+	defer packets.Put(p)
+	m := p[:n]
+	clear(m[:min(n, dataOffset)])
 	le := binary.LittleEndian
 	le.PutUint16(m[0:], RecvCredits)
 	le.PutUint16(m[2:], uint16(grant))
@@ -302,9 +313,8 @@ func (c *Conn) Read(b []byte) (int, error) {
 			m := c.queue[0]
 			c.queue = c.queue[1:]
 			c.queued -= len(m)
-			c.rest = make([]byte, 4+len(m))
-			binary.BigEndian.PutUint32(c.rest, uint32(len(m)))
-			copy(c.rest[4:], m)
+			binary.BigEndian.PutUint32(m, uint32(len(m)-4))
+			c.rest = m
 			break
 		}
 		if c.err != nil {
@@ -320,40 +330,47 @@ func (c *Conn) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// descriptors: Buffer Descriptor V1 (offset 8, token 4, length 4), covering size bytes
-func descriptors(size int, desc []byte, op func(from, to int, addr uint64, rkey uint32) error) error {
+// descriptors: Buffer Descriptor V1 (offset 8, token 4, length 4), covering size bytes. op moves one
+// piece and returns how much; less than asked ends the transfer (end of file). Result: bytes moved.
+func descriptors(size int, desc []byte, op func(off, n int, addr uint64, rkey uint32) (int, error)) (int, error) {
 	le := binary.LittleEndian
 	if len(desc) == 0 || len(desc)%16 != 0 || len(desc) > 16*16 {
-		return errors.New("smbd: bad buffer descriptor")
+		return 0, errors.New("smbd: bad buffer descriptor")
 	}
 	done := 0
 	for ; len(desc) > 0 && done < size; desc = desc[16:] {
 		addr, rkey, n := le.Uint64(desc), le.Uint32(desc[8:]), int(le.Uint32(desc[12:]))
 		for n > 0 && done < size {
 			k := min(n, size-done, maxReadWr)
-			if err := op(done, done+k, addr, rkey); err != nil {
-				return err
+			got, err := op(done, k, addr, rkey)
+			done += got
+			if err != nil || got < k {
+				return done, err
 			}
-			done, addr, n = done+k, addr+uint64(k), n-k
+			addr, n = addr+uint64(k), n-k
 		}
 	}
 	if done < size {
-		return errors.New("smbd: peer buffer too small")
+		return done, errors.New("smbd: peer buffer too small")
 	}
-	return nil
+	return done, nil
 }
 
-// RDMARead: fill dst from the client memory
-func (c *Conn) RDMARead(dst, desc []byte) error {
-	return descriptors(len(dst), desc, func(a, b int, addr uint64, rkey uint32) error {
-		return c.link.ReadRemote(dst[a:b], addr, rkey)
+// RDMARead: read size bytes of the client memory, use gets them piece by piece
+func (c *Conn) RDMARead(size int, desc []byte, use func(off int, b []byte) error) error {
+	_, err := descriptors(size, desc, func(off, n int, addr uint64, rkey uint32) (int, error) {
+		if err := c.link.ReadRemote(n, addr, rkey, func(b []byte) error { return use(off, b) }); err != nil {
+			return 0, err
+		}
+		return n, nil
 	})
+	return err
 }
 
-// RDMAWrite: put src into the client memory
-func (c *Conn) RDMAWrite(src, desc []byte) error {
-	return descriptors(len(src), desc, func(a, b int, addr uint64, rkey uint32) error {
-		return c.link.WriteRemote(src[a:b], addr, rkey)
+// RDMAWrite: put up to size bytes into the client memory, fill provides them piece by piece
+func (c *Conn) RDMAWrite(size int, desc []byte, fill func(off int, b []byte) (int, error)) (int, error) {
+	return descriptors(size, desc, func(off, n int, addr uint64, rkey uint32) (int, error) {
+		return c.link.WriteRemote(n, addr, rkey, func(b []byte) (int, error) { return fill(off, b) })
 	})
 }
 
