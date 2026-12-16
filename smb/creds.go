@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"sync"
 	"time"
-
-	"cs-smbdirekt/osacct"
 )
 
 // CredMgr (2026-12-05): wandelt auth.OnPlain-Aufrufe (Klartext-Passwort bei erfolgreicher Anmeldung,
@@ -55,7 +53,7 @@ func (m *CredMgr) setOne(name, pass string) {
 	if same || m.SetNTHash == nil {
 		return
 	}
-	if err := m.SetNTHash(context.Background(), name, osacct.NTHash(pass)); err != nil {
+	if err := m.SetNTHash(context.Background(), name, NTHash(pass)); err != nil {
 		return // Konto evtl. (noch) unbekannt (z.B. Spiegelkonto vor dem ersten Datensatz) - naechster Login versucht es erneut
 	}
 	m.mu.Lock()

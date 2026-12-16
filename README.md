@@ -1,5 +1,11 @@
 # cs-smbdirekt
 
+> **ARCHIVED - no further development here.** The SMB server with **SMB Direct (RDMA)** is now part of
+> **[cs-team](https://github.com/guenther-alka/cs-team)** (from 0.86): TCP and SMB Direct, simple guest mode
+> (`cs-team` without configuration), full mode with LDAP and team cloud, and napp-it integration. Please use cs-team
+> for the current version, manuals and releases. This repository stays online as a reference of the last standalone
+> state (0.85.2; user and password management of this standalone version was removed, only the guest account is left).
+
 Standalone SMB server for Linux with optional **SMB Direct** (SMB over RDMA). One program and one text file with
 settings, meant for tests, guest access and as a simple alternative to Samba or ksmbd.
 
@@ -74,8 +80,7 @@ CGO_ENABLED=0 go build -o cs-smbdirekt .              # TCP only
 
 ./cs-smbdirekt                                        # first start asks the settings, then runs the server
 ./cs-smbdirekt setup                                  # change the settings
-./cs-smbdirekt passwd alice                           # SMB password of a Linux user
-./cs-smbdirekt share add data /tank/data files        # files | read | root | guest
+./cs-smbdirekt share add pub /tank/pub guest          # guest | read | root | files (files: only with CSTEAM_DIR)
 ./cs-smbdirekt share list
 ```
 
@@ -84,7 +89,8 @@ in `cs-smbdirekt.data/`. Keep both readable by root only and include them in you
 
 ## Users, shares, permissions
 
-- Users and groups are those of Linux (local or LDAP/sssd); each user additionally needs an SMB password.
+- Standalone there is only the account `guest` (password `guest`). Users and passwords: use cs-team, or `CSTEAM_DIR`
+  (users read from a cs-team data folder).
 - ZFS filesystems are shared through ZFS: `zfs set sharesmb=on tank/data` (share `tank_data`), guest share with
   `zfs set cs:smbmode=guest tank/pub`. `SHARE=name,mode,path` lines are for other folders.
 - **ACLs from Windows clients:** Explorer *Properties > Security*.

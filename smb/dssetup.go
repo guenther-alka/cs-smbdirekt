@@ -14,8 +14,8 @@ var dssetupUUID = [16]byte{0x6a, 0x28, 0x19, 0x39, 0x0c, 0xb1, 0xd0, 0x11, 0x9b,
 const (
 	dsOpGetPrimaryDomainInfo = 0
 	dsRoleBasicInformation   = 1
-	dsRoleStandaloneServer   = 2     // DSROLE_MACHINE_ROLE: alleinstehender Server (kein Mitglied, kein DC)
-	werrInvalidParameter     = 87    // ERROR_INVALID_PARAMETER
+	dsRoleStandaloneServer   = 2  // DSROLE_MACHINE_ROLE: alleinstehender Server (kein Mitglied, kein DC)
+	werrInvalidParameter     = 87 // ERROR_INVALID_PARAMETER
 	dsRefID                  = 0x20000
 )
 
@@ -27,7 +27,7 @@ func dssetupCall(opnum uint16, stub []byte) ([]byte, bool) {
 	level := uint32(binary.LittleEndian.Uint16(stub[0:2]))
 	var e ndrEnc
 	if level != dsRoleBasicInformation {
-		e.u32(0)                     // info: NULL
+		e.u32(0)                    // info: NULL
 		e.u32(werrInvalidParameter) // WERROR
 		return e.b, true
 	}

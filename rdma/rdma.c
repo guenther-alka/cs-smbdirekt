@@ -6,7 +6,96 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
+#include <pthread.h>
 #include "rdma.h"
+
+/* librdmacm und libibverbs werden erst bei Bedarf geladen (rd_load, nur mit direct=on): das Binary startet auch
+   auf Rechnern ohne diese Bibliotheken. Die Header liefern nur Typen und Inline-Funktionen (ibv_post_send/recv,
+   ibv_poll_cq, ibv_req_notify_cq, rdma_get_*_addr); alle anderen Aufrufe laufen ueber die Zeiger p_<name>. */
+#undef ibv_reg_mr /* Makro aus verbs.h: bindet sonst feste Symbole */
+
+#define FN(ret, name, args) static ret (*p_##name) args;
+FN(struct rdma_event_channel *, rdma_create_event_channel, (void))
+FN(void, rdma_destroy_event_channel, (struct rdma_event_channel *))
+FN(int, rdma_create_id, (struct rdma_event_channel *, struct rdma_cm_id **, void *, enum rdma_port_space))
+FN(int, rdma_destroy_id, (struct rdma_cm_id *))
+FN(int, rdma_bind_addr, (struct rdma_cm_id *, struct sockaddr *))
+FN(int, rdma_listen, (struct rdma_cm_id *, int))
+FN(int, rdma_create_qp, (struct rdma_cm_id *, struct ibv_pd *, struct ibv_qp_init_attr *))
+FN(void, rdma_destroy_qp, (struct rdma_cm_id *))
+FN(int, rdma_get_cm_event, (struct rdma_event_channel *, struct rdma_cm_event **))
+FN(int, rdma_ack_cm_event, (struct rdma_cm_event *))
+FN(int, rdma_reject, (struct rdma_cm_id *, const void *, uint8_t))
+FN(int, rdma_accept, (struct rdma_cm_id *, struct rdma_conn_param *))
+FN(int, rdma_disconnect, (struct rdma_cm_id *))
+FN(struct ibv_pd *, ibv_alloc_pd, (struct ibv_context *))
+FN(int, ibv_dealloc_pd, (struct ibv_pd *))
+FN(struct ibv_comp_channel *, ibv_create_comp_channel, (struct ibv_context *))
+FN(int, ibv_destroy_comp_channel, (struct ibv_comp_channel *))
+FN(struct ibv_cq *, ibv_create_cq, (struct ibv_context *, int, void *, struct ibv_comp_channel *, int))
+FN(int, ibv_destroy_cq, (struct ibv_cq *))
+FN(struct ibv_mr *, ibv_reg_mr, (struct ibv_pd *, void *, size_t, int))
+FN(int, ibv_dereg_mr, (struct ibv_mr *))
+FN(int, ibv_query_device, (struct ibv_context *, struct ibv_device_attr *))
+FN(int, ibv_get_cq_event, (struct ibv_comp_channel *, struct ibv_cq **, void **))
+FN(void, ibv_ack_cq_events, (struct ibv_cq *, unsigned int))
+
+#define rdma_create_event_channel p_rdma_create_event_channel
+#define rdma_destroy_event_channel p_rdma_destroy_event_channel
+#define rdma_create_id p_rdma_create_id
+#define rdma_destroy_id p_rdma_destroy_id
+#define rdma_bind_addr p_rdma_bind_addr
+#define rdma_listen p_rdma_listen
+#define rdma_create_qp p_rdma_create_qp
+#define rdma_destroy_qp p_rdma_destroy_qp
+#define rdma_get_cm_event p_rdma_get_cm_event
+#define rdma_ack_cm_event p_rdma_ack_cm_event
+#define rdma_reject p_rdma_reject
+#define rdma_accept p_rdma_accept
+#define rdma_disconnect p_rdma_disconnect
+#define ibv_alloc_pd p_ibv_alloc_pd
+#define ibv_dealloc_pd p_ibv_dealloc_pd
+#define ibv_create_comp_channel p_ibv_create_comp_channel
+#define ibv_destroy_comp_channel p_ibv_destroy_comp_channel
+#define ibv_create_cq p_ibv_create_cq
+#define ibv_destroy_cq p_ibv_destroy_cq
+#define ibv_reg_mr p_ibv_reg_mr
+#define ibv_dereg_mr p_ibv_dereg_mr
+#define ibv_query_device p_ibv_query_device
+#define ibv_get_cq_event p_ibv_get_cq_event
+#define ibv_ack_cq_events p_ibv_ack_cq_events
+
+static pthread_once_t load_once = PTHREAD_ONCE_INIT;
+static int loaded; /* 1 = alle Funktionen da, -1 = Bibliothek oder Symbol fehlt */
+
+static void load_all(void)
+{
+	void *cm = dlopen("librdmacm.so.1", RTLD_NOW | RTLD_GLOBAL);
+	void *ib = dlopen("libibverbs.so.1", RTLD_NOW | RTLD_GLOBAL);
+	int bad = 0;
+	if (!cm || !ib) {
+		loaded = -1;
+		return;
+	}
+#define L(h, n) do { *(void **)&p_##n = dlsym(h, #n); if (!p_##n) bad = 1; } while (0)
+	L(cm, rdma_create_event_channel); L(cm, rdma_destroy_event_channel); L(cm, rdma_create_id);
+	L(cm, rdma_destroy_id); L(cm, rdma_bind_addr); L(cm, rdma_listen); L(cm, rdma_create_qp);
+	L(cm, rdma_destroy_qp); L(cm, rdma_get_cm_event); L(cm, rdma_ack_cm_event); L(cm, rdma_reject);
+	L(cm, rdma_accept); L(cm, rdma_disconnect);
+	L(ib, ibv_alloc_pd); L(ib, ibv_dealloc_pd); L(ib, ibv_create_comp_channel); L(ib, ibv_destroy_comp_channel);
+	L(ib, ibv_create_cq); L(ib, ibv_destroy_cq); L(ib, ibv_reg_mr); L(ib, ibv_dereg_mr);
+	L(ib, ibv_query_device); L(ib, ibv_get_cq_event); L(ib, ibv_ack_cq_events);
+#undef L
+	loaded = bad ? -1 : 1;
+}
+
+/* rd_load: 0 = RDMA-Bibliotheken geladen, sonst -ENOENT (Bibliothek oder Funktion nicht vorhanden) */
+int rd_load(void)
+{
+	pthread_once(&load_once, load_all);
+	return loaded == 1 ? 0 : -ENOENT;
+}
 
 static int err(void) { return errno ? -errno : -1; }
 
@@ -15,7 +104,11 @@ int rd_listen(const char *host, const char *port, struct rdma_event_channel **ch
 	struct addrinfo hint = { .ai_flags = AI_PASSIVE, .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *ai;
 	if (getaddrinfo(*host ? host : NULL, port, &hint, &ai))
 		return -EINVAL;
-	int rc = 0;
+	int rc = rd_load();
+	if (rc) {
+		freeaddrinfo(ai);
+		return rc;
+	}
 	*ch = rdma_create_event_channel();
 	if (!*ch || rdma_create_id(*ch, id, NULL, RDMA_PS_TCP) || rdma_bind_addr(*id, ai->ai_addr) || rdma_listen(*id, 16))
 		rc = err();
@@ -241,7 +334,7 @@ int rd_capable(const char *ip)
 	struct rdma_cm_id *id = NULL;
 	int ok = 0;
 
-	if (getaddrinfo(ip, NULL, &hint, &ai))
+	if (rd_load() || getaddrinfo(ip, NULL, &hint, &ai))
 		return 0;
 	ch = rdma_create_event_channel();
 	if (ch && !rdma_create_id(ch, &id, NULL, RDMA_PS_TCP))

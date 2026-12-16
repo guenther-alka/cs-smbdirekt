@@ -7,7 +7,8 @@
 // Inode fuer die ACL-Vererbung hat (siehe csweb-gui/data/howto.ai/cs-team-smb.info, Abschnitt 1/3/5).
 //
 // Beispiel: Schluessel "files/alice/Mathe\x1fAufgaben\x1fa.pdf"
-//       -> <root>/files/alice/Mathe/Aufgaben/a.pdf
+//
+//	-> <root>/files/alice/Mathe/Aufgaben/a.pdf
 //
 // Local ist bewusst kein Allzweck-Store wie FS: er geht davon aus, dass vor dem abgeflachten Namen
 // genau realDepth echte, durch "/" getrennte Segmente stehen (Bucket, Besitzer) - das deckt alle

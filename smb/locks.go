@@ -40,7 +40,7 @@ type brl struct {
 type lockTable struct {
 	mu      sync.Mutex
 	m       map[string][]brl
-	n       int // Anzahl Sperren in m
+	n       int           // Anzahl Sperren in m
 	waiters []*lockWaiter // wartende Sperranfragen (lockwait.go)
 }
 

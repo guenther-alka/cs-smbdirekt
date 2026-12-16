@@ -1,5 +1,3 @@
-//go:build linux
-
 package main
 
 // discovery.go: port check, Windows network discovery (WS-Discovery), macOS Bonjour and Time Machine,

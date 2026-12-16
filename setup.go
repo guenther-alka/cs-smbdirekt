@@ -1,5 +1,3 @@
-//go:build linux
-
 package main
 
 // setup.go: asks the important settings on the first start (and with 'cs-smbdirekt setup').
@@ -11,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -81,10 +80,13 @@ func setup(file string) error {
 	if err != nil && !first {
 		return err
 	}
+	if !c.RDMASet && runtime.GOOS == "linux" {
+		c.RDMA = true // proposal: SMB Direct on (startup says "smb-direct: aus (Grund)" where it cannot run)
+	}
 	fmt.Printf("cs-smbdirekt %s setup -> %s\nEnter = keep the value in [ ], - = empty.\n\n", version, file)
 
 	for {
-		c.CSTeam = ask("cs-team data folder (empty = standalone with Linux users)", c.CSTeam)
+		c.CSTeam = ask("cs-team data folder (empty = standalone, only the account guest)", c.CSTeam)
 		if c.CSTeam == "" {
 			break
 		}
@@ -123,8 +125,6 @@ func setup(file string) error {
 		c.RDMAPlain = ask("SMB Direct without signing/encryption (fast, isolated network only) y/n", map[bool]string{true: "y", false: "n"}[c.RDMAPlain]) == "y"
 	}
 	c.Workgroup = ask("workgroup", orDef(c.Workgroup, "WORKGROUP"))
-	c.Admins = strings.FieldsFunc(ask("admins (user or @group, comma separated)", orDef(strings.Join(c.Admins, ","), "root")),
-		func(r rune) bool { return r == ',' || r == ' ' })
 
 	c.Discovery = ask("visible in the Windows network y/n", map[bool]string{true: "y", false: "n"}[c.Discovery || first]) == "y"
 	c.MacOS = ask("macOS support (Bonjour) y/n", map[bool]string{true: "y", false: "n"}[c.MacOS]) == "y"
@@ -157,35 +157,14 @@ func setup(file string) error {
 	named := func(n string) bool {
 		return slices.ContainsFunc(c.Shares, func(s Share) bool { return strings.EqualFold(s.Name, n) })
 	}
-	if !slices.ContainsFunc(c.Shares, func(s Share) bool { return s.Mode != "guest" }) && !named("data") {
-		addShare("data", "files", "folder of the share 'data' (with ACL, - = none)", zfsDef("/srv/smbdirekt"))
-	}
 	if !slices.ContainsFunc(c.Shares, func(s Share) bool { return s.Mode == "guest" }) && !named("guest") {
-		fmt.Println("The account guest (password guest) is always active; it only reaches shares of mode guest.")
+		fmt.Println("The account guest (password guest) is the only account; it reaches shares of mode guest and read.")
 		addShare("guest", "guest", "folder of the share 'guest' (- = none)", zfsDef("/srv/smbdirekt-guest"))
 	}
 	if err := saveConfig(file, c); err != nil {
 		return err
 	}
 
-	for {
-		user := ask("SMB password for which Linux user (empty = done)", "")
-		if user == "" {
-			break
-		}
-		if err := setPasswd(file, user, false); err != nil {
-			fmt.Printf("  %v\n", err)
-			continue
-		}
-		n, uid, _ := unixUser(user)
-		for _, s := range c.Shares { // a share folder of root gets this user as owner, so he can set ACLs
-			if s.Mode == "files" && ownerOfRoot(s.Path) && ask(fmt.Sprintf("make %s owner of %s? y/n", n, s.Path), "y") == "y" {
-				if err := os.Chown(s.Path, uid, -1); err != nil {
-					fmt.Printf("  %v\n", err)
-				}
-			}
-		}
-	}
 	fmt.Printf("\nsaved: %s\n", file)
 	return nil
 }

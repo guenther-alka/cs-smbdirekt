@@ -6,8 +6,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"cs-smbdirekt/osacct"
 )
 
 // TestIOThroughput: Messwerkzeug (nur mit CS_BENCH=1): schreibt und liest 256 MiB in 1-MiB-Anfragen
@@ -17,7 +15,7 @@ func TestIOThroughput(t *testing.T) {
 		t.Skip("CS_BENCH=1 setzen")
 	}
 	const user, password = "alice", "Secret1!"
-	ntHashHex := osacct.NTHash(password)
+	ntHashHex := NTHash(password)
 	srv := NewServer()
 	srv.ShareName = "share"
 	srv.ShareRoot = t.TempDir()

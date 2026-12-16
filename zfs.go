@@ -41,12 +41,17 @@ func zfsList() ([]zfsFS, error) {
 	return l, nil
 }
 
-func zfsShare(z zfsFS) (Share, bool) {
+// zfsShare: guestOnly = simple mode: sharesmb alone decides, every share is a guest share (ro = read only,
+// cs:smbmode only "off" and "read" count, guestok is not needed)
+func zfsShare(z zfsFS, guestOnly bool) (Share, bool) {
 	v := strings.TrimSpace(z.ShareSMB)
 	if v == "" || v == "-" || strings.EqualFold(v, "off") {
 		return Share{}, false
 	}
 	s := Share{Name: strings.ReplaceAll(z.Name, "/", "_"), Mode: "files", Path: z.Mount, Snaps: true}
+	if guestOnly {
+		s.Mode = "guest"
+	}
 	if !strings.ContainsAny(v, "=,") && !strings.EqualFold(v, "on") {
 		s.Name = v
 	}
@@ -64,19 +69,25 @@ func zfsShare(z zfsFS) (Share, bool) {
 	switch m := strings.TrimSpace(z.CsMode); {
 	case m == "off":
 		return Share{}, false
+	case guestOnly:
+		if m == "read" {
+			s.Mode = "read"
+		}
 	case validMode(m):
 		s.Mode = m
 	}
 	return s, true
 }
 
-func inside(p, dir string) bool { return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") }
+func inside(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+}
 
 var zfsSkipped sync.Map // reason already logged
 
 // addZFS: append the shares of sharesmb. A SHARE line on a ZFS mountpoint is replaced by the property.
 // As in cs-team, shares with ACL (files) must not overlap another share.
-func addZFS(shares []Share, fsl []zfsFS) []Share {
+func addZFS(shares []Share, fsl []zfsFS, guestOnly bool) []Share {
 	mounts := map[string]bool{}
 	for _, z := range fsl {
 		mounts[z.Mount] = true
@@ -88,7 +99,7 @@ func addZFS(shares []Share, fsl []zfsFS) []Share {
 		}
 	}
 	for _, z := range fsl {
-		s, ok := zfsShare(z)
+		s, ok := zfsShare(z, guestOnly)
 		if !ok {
 			continue
 		}

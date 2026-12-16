@@ -138,6 +138,7 @@ func (c *Conn) fail(err error) {
 }
 
 func (c *Conn) receive() {
+	defer c.guard("smbd receive")
 	le := binary.LittleEndian
 	for {
 		m, err := c.link.Recv()
@@ -192,6 +193,7 @@ func (c *Conn) receive() {
 
 // grant: empty messages that give credits back, or answer a keepalive
 func (c *Conn) grant() {
+	defer c.guard("smbd grant")
 	for {
 		select {
 		case <-c.kick:

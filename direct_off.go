@@ -1,4 +1,4 @@
-//go:build linux && !cgo
+//go:build !(linux && cgo)
 
 package main
 
@@ -12,3 +12,7 @@ func listenDirect(string) (net.Listener, error) {
 }
 
 func directCapable(net.IP) bool { return false }
+
+func directCheck() (string, string) {
+	return "dieser Build hat kein SMB Direct (nur Linux mit cgo; Windows: nur TCP)", ""
+}

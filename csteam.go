@@ -393,4 +393,3 @@ func effGroups(u Account) []string {
 	sort.Strings(out)
 	return out
 }
-

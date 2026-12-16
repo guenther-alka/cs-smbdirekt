@@ -41,8 +41,8 @@ func (f *fake) WriteRemote(n int, a uint64, _ uint32, fill func(int, []byte) (in
 	copy(f.mem[a:], b[:got])
 	return got, err
 }
-func (f *fake) RemoteAddr() net.Addr                           { return &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1} }
-func (f *fake) LocalAddr() net.Addr                            { return &net.TCPAddr{} }
+func (f *fake) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1} }
+func (f *fake) LocalAddr() net.Addr  { return &net.TCPAddr{} }
 func (f *fake) Close() error {
 	select {
 	case <-f.done:

@@ -39,7 +39,8 @@ type Server struct {
 	Encrypt bool
 
 	// ReadOnly (0.84.2): HA secondary in mode "readonly": all shares are read only, ACLs stay in force.
-	ReadOnly bool
+	GuestRead bool // simple mode (anonymous SMB server): the account guest may also connect to read-only (mode read) shares
+	ReadOnly  bool
 
 	// NoSigning: TCP clients are not forced to sign (CS_SMB_SIGNING=0). Signed requests are
 	// still verified. Without effect on encrypted sessions.
@@ -95,8 +96,8 @@ type Server struct {
 	live    map[*conn]struct{} // laufende Verbindungen (Durable Reconnect uebernimmt Handles einer noch nicht erkannt toten Verbindung)
 	dur     durables           // geparkte Durable Handles (durable.go)
 	leases  leaseTab           // gewaehrte Leases (leases.go)
-	connCtr atomic.Uint64 // Verbindungsnummern (live.go)
-	sessCtr atomic.Uint64 // serverweit eindeutige Sitzungsnummern (Multichannel bindet ueber die Nummer, multichannel.go)
+	connCtr atomic.Uint64      // Verbindungsnummern (live.go)
+	sessCtr atomic.Uint64      // serverweit eindeutige Sitzungsnummern (Multichannel bindet ueber die Nummer, multichannel.go)
 	fileCtr atomic.Uint64      // serverweiter Zaehler fuer FileIds (newFileID), damit uebernommene Handles nicht kollidieren
 
 	// weitere Freigaben (shares.go, 0.79.0)
@@ -432,6 +433,7 @@ func (s *Server) handleConn(c net.Conn) {
 			wg.Add(1)
 			go func(msg []byte, enc bool) {
 				defer func() { <-sem; wg.Done() }()
+				defer recoverGoroutine("smb request")
 				resp, why := s.processFrameSafe(cn, msg, ra, enc)
 				if why != "" {
 					fail.Do(func() { drop(why); c.Close() }) // Leser endet am naechsten ReadFull
@@ -763,7 +765,7 @@ func (s *Server) negotiate(cn *conn, msg []byte, h parsedHeader) []byte {
 	binary.LittleEndian.PutUint16(pre[2:4], 32) // SaltLength
 	binary.LittleEndian.PutUint16(pre[4:6], hashSHA512)
 	copy(pre[6:], salt[:])
-	sigAlg := pickSigning(msg)                          // AES-GMAC, wenn der Client es anbietet, sonst AES-CMAC (sign.go)
+	sigAlg := pickSigning(msg)                           // AES-GMAC, wenn der Client es anbietet, sonst AES-CMAC (sign.go)
 	sig := []byte{1, 0, byte(sigAlg), byte(sigAlg >> 8)} // SigningAlgorithmCount=1
 
 	ctx := func(typ uint16, data []byte) []byte {

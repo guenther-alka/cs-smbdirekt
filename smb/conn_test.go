@@ -20,8 +20,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"cs-smbdirekt/osacct"
 )
 
 // --- Testclient: kleine Helfer, die Anfragen von Hand nach MS-SMB2/MS-NLMP bauen/lesen ---
@@ -249,7 +247,7 @@ func TestFileRoundTrip(t *testing.T) {
 	const user = "alice"
 	const domain = ""
 	const password = "Secret1!"
-	ntHashHex := osacct.NTHash(password)
+	ntHashHex := NTHash(password)
 
 	shareRoot := t.TempDir()
 	srv := NewServer()
@@ -395,7 +393,7 @@ func TestFileRoundTrip(t *testing.T) {
 
 // TestEmptyNTHash: macOS meldet "guest" mit leerem Passwort an (SessionSetup: Rueckfall nur fuer das Konto guest).
 func TestEmptyNTHash(t *testing.T) {
-	if emptyNTHash != osacct.NTHash("") {
-		t.Fatalf("emptyNTHash = %s, want %s", emptyNTHash, osacct.NTHash(""))
+	if emptyNTHash != NTHash("") {
+		t.Fatalf("emptyNTHash = %s, want %s", emptyNTHash, NTHash(""))
 	}
 }

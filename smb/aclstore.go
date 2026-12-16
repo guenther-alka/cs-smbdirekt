@@ -50,14 +50,14 @@ type jsonAclStore struct {
 	mu     sync.Mutex
 	m      map[string]Acl
 	loaded bool
-	bad    error     // 0.83.4: Datei vorhanden, aber nicht lesbar/parsebar - fail closed, nie mit leerer Map weiterarbeiten
-	tried  time.Time // letzter Ladeversuch (bei Fehler hoechstens alle 5 s erneut)
+	bad    error       // 0.83.4: Datei vorhanden, aber nicht lesbar/parsebar - fail closed, nie mit leerer Map weiterarbeiten
+	tried  time.Time   // letzter Ladeversuch (bei Fehler hoechstens alle 5 s erneut)
 	dirty  bool        // 0.83.5: Aenderungen im Speicher, Datei noch nicht geschrieben (write-behind)
 	timer  *time.Timer // geplantes Schreiben (aclFlushDelay nach der ersten Aenderung eines Schubs)
-	fold   bool // 0.77.7: Freigabe liegt auf einem Dateisystem ohne Gross-/Kleinschreibung (setFold)
+	fold   bool        // 0.77.7: Freigabe liegt auf einem Dateisystem ohne Gross-/Kleinschreibung (setFold)
 
-	pre     map[string]int // 0.84.0: je Ordner-Pfad die Zahl der gespeicherten Eintraege darunter (Delete/Rename ohne Durchlauf)
-	ioMu    sync.Mutex     // 0.84.0: Schreiben der Datei, ohne mu; ein Schreiber zugleich (Reihenfolge ioMu -> mu)
+	pre  map[string]int // 0.84.0: je Ordner-Pfad die Zahl der gespeicherten Eintraege darunter (Delete/Rename ohne Durchlauf)
+	ioMu sync.Mutex     // 0.84.0: Schreiben der Datei, ohne mu; ein Schreiber zugleich (Reihenfolge ioMu -> mu)
 
 	// 0.84.0: Journal (acljournal.go), alles mit mu
 	jbuf      []byte    // vorgemerkte Journalzeilen (noch nicht geschrieben)

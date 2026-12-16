@@ -102,6 +102,7 @@ func TestSecurityModeNoSigning(t *testing.T) {
 		}
 	}
 }
+
 // GCM-Testvektor (McGrew/Viega, Test Case 1): Schluessel 0, Nonce 0, kein Klartext, keine AAD -> Tag
 func TestGMACKnownAnswer(t *testing.T) {
 	got := gmac(make([]byte, 16), [12]byte{}, nil)

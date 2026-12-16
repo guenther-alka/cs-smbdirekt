@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"cs-smbdirekt/osacct"
 	"cs-smbdirekt/store"
 )
 
@@ -49,7 +48,7 @@ func TestQueryInfoSetInfoRoundTrip(t *testing.T) {
 	const user = "alice"
 	const domain = ""
 	const password = "Secret1!"
-	ntHashHex := osacct.NTHash(password)
+	ntHashHex := NTHash(password)
 	const uid = 10005
 
 	shareRoot := t.TempDir()

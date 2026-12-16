@@ -187,7 +187,7 @@ func exportedSessionKey(baseKey []byte, am authMsg) []byte {
 
 // ntlmv2Hash: NTOWFv2(ntHash, user, domain) = HMAC-MD5(ntHash, UPPER(user) als UTF-16LE + domain als
 // UTF-16LE) - MS-NLMP 3.3.2. ntHash ist der rohe 16-Byte-NT-Hash (MD4 des Passworts), NICHT das
-// Passwort selbst - cs-team speichert nie das Klartext-Passwort, nur osacct.NTHash(pass) (siehe
+// Passwort selbst - cs-team speichert nie das Klartext-Passwort, nur NTHash(pass) (siehe
 // smb/creds.go, auth.Account.NTHash).
 func ntlmv2Hash(ntHash []byte, user, domain string) []byte {
 	h := hmac.New(md5.New, ntHash)

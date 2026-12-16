@@ -14,7 +14,6 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"cs-smbdirekt/osacct"
 	"cs-smbdirekt/store"
 )
 
@@ -188,7 +187,7 @@ func TestLSARPCRoundTrip(t *testing.T) {
 	const domain = ""
 	const password = "Secret1!"
 	const uid = 10005
-	ntHashHex := osacct.NTHash(password)
+	ntHashHex := NTHash(password)
 
 	st := store.NewMem()
 	srv := NewServer()

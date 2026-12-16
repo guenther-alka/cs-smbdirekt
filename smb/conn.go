@@ -99,9 +99,9 @@ type conn struct {
 	ccOnce  sync.Once // serverseitiges Kopieren (copychunk.go): Wert dieser Verbindung im Fortsetzungsschluessel
 	ccNonce [8]byte
 
-	dialect uint16   // ausgehandelter Dialekt (0x0210 oder 0x0311), 0 vor dem Negotiate
-	preauth [64]byte // Preauth-Hash der Verbindung nach Negotiate (nur 0x0311)
-	cipher  uint16   // ausgehandelte Verschluesselung (crypt.go), 0 = keine gemeinsame
+	dialect uint16        // ausgehandelter Dialekt (0x0210 oder 0x0311), 0 vor dem Negotiate
+	preauth [64]byte      // Preauth-Hash der Verbindung nach Negotiate (nur 0x0311)
+	cipher  uint16        // ausgehandelte Verschluesselung (crypt.go), 0 = keine gemeinsame
 	comp    atomic.Uint32 // ausgehandelter Kompressionsalgorithmus (compress.go), 0 = keiner
 	sigAlg  atomic.Uint32 // ausgehandeltes Signierverfahren (sign.go), 0 oder 1 = AES-CMAC, 2 = AES-GMAC
 
@@ -692,7 +692,7 @@ func (c *conn) handleCreate(msg []byte, h parsedHeader) []byte {
 		} else if req.disposition == 4 || req.disposition == 5 || req.disposition == 0 {
 			flag |= os.O_TRUNC // no O_CREATE: fails in sticky folders (fs.protected_regular)
 		}
-		f, err := os.OpenFile(p, flag, 0o644)
+		f, err := openShared(p, flag, 0o644)
 		if err != nil {
 			c.s.shares.release(of)
 			return fail(cmdCreate, statusAccessDenied, h)
@@ -1236,6 +1236,10 @@ func (c *conn) handleSetInfo(msg []byte, h parsedHeader) []byte {
 	if req.infoType != infoTypeSecurity {
 		return fail(cmdSetInfo, statusNotSupported, h)
 	}
+	if of.sh != nil && of.sh.acl() == nil { // read/root/guest haben keine speicherbare ACL: ACL und Besitzer sind nicht aenderbar
+		c.auditOf("acl", of, "", "", "denied")
+		return fail(cmdSetInfo, statusAccessDenied, h)
+	}
 	ctx := context.Background()
 	cur, ok := c.aclOf(ctx, sess, of)
 	if !ok {
@@ -1314,7 +1318,7 @@ func (c *conn) aclOf(ctx context.Context, sess *session, of *openFile) (Acl, boo
 		if len(groups) > 0 {
 			group = groups[0]
 		}
-		r := Rights(allRights)
+		r := Rights(allRights) &^ (RightChangeACL | RightTakeOwnership) // "Aendern": ACL und Besitzer sind hier nicht aenderbar
 		if c.readOnly(of.sh) {
 			r = RightRead
 		}

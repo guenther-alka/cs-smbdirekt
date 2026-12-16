@@ -1,9 +1,9 @@
 package smb
 
 import (
-	"net"
 	"bytes"
 	"encoding/binary"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"

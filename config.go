@@ -10,12 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
 type Share struct {
 	Name  string
-	Mode  string // files (default, ACL) | read | root | guest
+	Mode  string // guest (default) | read | root | files (ACL, only with CSTEAM_DIR: needs cs-team users)
 	Path  string
 	Snaps bool
 }
@@ -26,7 +27,6 @@ type Config struct {
 	NoSigning   bool     // CS_SMB_SIGNING=0: TCP clients need not sign
 	Name        string   // CS_SMB_NAME
 	Workgroup   string   // CS_SMB_WORKGROUP
-	Admins      []string // CS_SMB_ADMINS, user or @group, default root
 	Data        string   // CS_SMB_DATA: passwords and domain SID, default ./cs-smbdirekt.data
 	CSTeam      string   // CSTEAM_DIR: cs-team data folder (CS_DIR)
 	CSTeamShare string   // CSTEAM_SHARE: name of the cs-team primary share, default share
@@ -34,7 +34,9 @@ type Config struct {
 	Discovery   bool     // CS_SMB_DISCOVERY=1: Windows network discovery (WS-Discovery)
 	MacOS       bool     // CS_SMB_MACOS=1: Bonjour and Apple extensions
 	TimeMachine []string // CS_SMB_TIMEMACHINE: share names offered as Time Machine target
-	RDMA        bool     // CS_SMB_RDMA=1: SMB Direct
+	RDMA        bool     // CS_SMB_RDMA=1: SMB Direct; without the key: on under Linux (effective), startup diagnosis says why not
+	RDMASet     bool     // CS_SMB_RDMA is in the file
+	GuestOnly   bool     // CS_SMB_GUESTONLY=1: simple mode, sharesmb=on shares as guest (no cs:smbmode/guestok needed)
 	RDMAListen  string   // CS_SMB_RDMA_LISTEN, default :5445 (iWARP)
 	RDMAPlain   bool     // CS_SMB_RDMA_PLAIN=1: SMB Direct without signing/encryption (RDMA read/write)
 }
@@ -83,8 +85,7 @@ func loadConfig(file string) (Config, error) {
 			c.Name = v
 		case "CS_SMB_WORKGROUP":
 			c.Workgroup = v
-		case "CS_SMB_ADMINS":
-			c.Admins = strings.FieldsFunc(v, func(r rune) bool { return r == ',' })
+		case "CS_SMB_ADMINS": // no longer used, still accepted in old files
 		case "CS_SMB_DATA":
 			c.Data = v
 		case "CSTEAM_DIR":
@@ -98,9 +99,11 @@ func loadConfig(file string) (Config, error) {
 		case "CS_SMB_TIMEMACHINE":
 			c.TimeMachine = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
 		case "CS_SMB_RDMA":
-			c.RDMA = v == "1"
+			c.RDMA, c.RDMASet = v == "1", true
 		case "CS_SMB_RDMA_PLAIN":
 			c.RDMAPlain = v == "1"
+		case "CS_SMB_GUESTONLY":
+			c.GuestOnly = v == "1"
 		case "CS_SMB_RDMA_LISTEN":
 			c.RDMAListen = v
 		case "SHARE":
@@ -129,7 +132,7 @@ func saveConfig(file string, c Config) error {
 	b.WriteString("# cs-smbdirekt settings. Change with 'cs-smbdirekt setup' / 'share', or edit this file.\n")
 	for _, kv := range [][2]string{
 		{"CS_SMB_LISTEN", c.Listen}, {"CS_SMB_ENCRYPT", enc}, {"CS_SMB_NAME", c.Name},
-		{"CS_SMB_WORKGROUP", c.Workgroup}, {"CS_SMB_ADMINS", strings.Join(c.Admins, ",")},
+		{"CS_SMB_WORKGROUP", c.Workgroup},
 		{"CS_SMB_DATA", c.Data}, {"CSTEAM_DIR", c.CSTeam}, {"CSTEAM_SHARE", c.CSTeamShare},
 	} {
 		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
@@ -143,6 +146,8 @@ func saveConfig(file string, c Config) error {
 	fmt.Fprintf(&b, "CS_SMB_RDMA=%s\nCS_SMB_RDMA_LISTEN=%s\n", onOff[c.RDMA], c.RDMAListen)
 	b.WriteString("# 1 = SMB Direct without signing and encryption: fast, only for isolated storage networks\n")
 	fmt.Fprintf(&b, "CS_SMB_RDMA_PLAIN=%s\n", onOff[c.RDMAPlain])
+	b.WriteString("# 1 = simple mode: every ZFS filesystem with sharesmb=on is a guest share (ro = read only)\n")
+	fmt.Fprintf(&b, "CS_SMB_GUESTONLY=%s\n", onOff[c.GuestOnly])
 	b.WriteString("# shares: SHARE=name,mode,path   mode: files (ACL), read, root, guest\n")
 	for _, s := range c.Shares {
 		fmt.Fprintf(&b, "SHARE=%s,%s,%s\n", s.Name, s.Mode, s.Path)
@@ -202,8 +207,8 @@ func effective(file string) (Config, error) {
 	if c.Listen == "" {
 		c.Listen = ":445"
 	}
-	if len(c.Admins) == 0 {
-		c.Admins = []string{"root"}
+	if !c.RDMASet && runtime.GOOS == "linux" { // direct=yes without setting; a host without RDMA just logs "smb-direct: aus (Grund)"
+		c.RDMA = true
 	}
 	c.Data = dataDir(file, c)
 	if c.CSTeam == "" {
@@ -255,7 +260,7 @@ func withZFS(c Config) (Config, error) {
 	if err != nil {
 		return c, fmt.Errorf("zfs list: %w", err)
 	}
-	c.Shares = addZFS(c.Shares, fsl)
+	c.Shares = addZFS(c.Shares, fsl, c.GuestOnly)
 	return c, nil
 }
 

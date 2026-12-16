@@ -23,6 +23,7 @@ typedef struct rd_wc {
 	uint32_t len;
 } rd_wc;
 
+int rd_load(void);
 int rd_listen(const char *host, const char *port, struct rdma_event_channel **ch, struct rdma_cm_id **id);
 void rd_unlisten(struct rdma_event_channel *ch, struct rdma_cm_id *id);
 int rd_event_next(struct rdma_event_channel *ch, int timeout_ms, int nrecv, int rsize, int nsend, int ssize, int nbuf, int bsize, rd_event *out);

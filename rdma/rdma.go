@@ -5,7 +5,7 @@
 package rdma
 
 /*
-#cgo LDFLAGS: -lrdmacm -libverbs
+#cgo LDFLAGS: -ldl
 #include <stdlib.h>
 #include "rdma.h"
 */
@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -44,6 +45,9 @@ func envInt(k string, d int) int {
 func rcErr(op string, rc C.int) error {
 	if rc >= 0 {
 		return nil
+	}
+	if rc == -C.int(syscall.ENOENT) && op != "" && strings.HasPrefix(op, "rdma listen") && C.rd_load() != 0 {
+		return fmt.Errorf("%s: SMB Direct needs librdmacm and libibverbs (Debian/Ubuntu: apt install librdmacm1 libibverbs1 ibverbs-providers)", op)
 	}
 	return fmt.Errorf("%s: %w", op, syscall.Errno(-rc))
 }
@@ -197,6 +201,7 @@ func (c *Conn) run() {
 		c.mu.Unlock()
 		close(c.freed)
 	}()
+	defer c.guard("rdma completions")
 	var wc [32]C.rd_wc
 	for {
 		select {

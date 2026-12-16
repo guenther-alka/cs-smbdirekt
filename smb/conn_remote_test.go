@@ -16,8 +16,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"cs-smbdirekt/osacct"
 )
 
 func dialRemoteServer(t *testing.T, addr string) *testClient {
@@ -43,7 +41,7 @@ func TestFileRoundTripRemote(t *testing.T) {
 		share = "share"
 	}
 	const domain = ""
-	ntHashHex := osacct.NTHash(password)
+	ntHashHex := NTHash(password)
 
 	c := dialRemoteServer(t, addr)
 

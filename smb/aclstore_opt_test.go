@@ -182,8 +182,8 @@ func TestAclCleanup(t *testing.T) {
 	s.ensureLoaded()
 	s.m[""] = Acl{Owner: tOwnA, Group: tGrpA}
 	s.m["d"] = Acl{Owner: tOwnB, Group: tGrpA}
-	s.m["d/1"] = Acl{} // ueberfluessig (leer)
-	s.m["d/2"] = Acl{} // ueberfluessig (leer)
+	s.m["d/1"] = Acl{}                           // ueberfluessig (leer)
+	s.m["d/2"] = Acl{}                           // ueberfluessig (leer)
 	s.m["d/3"] = Acl{Owner: tOwnB, Group: tGrpA} // hat Besitzer: bleibt
 	s.m["e"] = Acl{Owner: tOwnA, Group: tGrpA, Aces: []Ace{{Type: Allow, Subject: tOwnB, Rights: RightRead}}}
 	s.reindex()
