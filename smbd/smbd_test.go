@@ -32,12 +32,12 @@ func (f *fake) Send(b []byte, _ uint32) error {
 		return io.ErrClosedPipe
 	}
 }
-func (f *fake) ReadRemote(n int, a uint64, _ uint32, use func([]byte) error) error {
-	return use(append([]byte(nil), f.mem[a:a+uint64(n)]...))
+func (f *fake) ReadRemote(n int, a uint64, _ uint32, use func(int, []byte) error) error {
+	return use(0, append([]byte(nil), f.mem[a:a+uint64(n)]...))
 }
-func (f *fake) WriteRemote(n int, a uint64, _ uint32, fill func([]byte) (int, error)) (int, error) {
+func (f *fake) WriteRemote(n int, a uint64, _ uint32, fill func(int, []byte) (int, error)) (int, error) {
 	b := make([]byte, n)
-	got, err := fill(b)
+	got, err := fill(0, b)
 	copy(f.mem[a:], b[:got])
 	return got, err
 }

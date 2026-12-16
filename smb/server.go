@@ -520,7 +520,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 		if !enc && cn.encrypted(sess) {
 			return []byte{}, ""
 		}
-		if key := cn.signKey(sess); key != nil && !enc && !(cn.unsignedOK() && binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0) && (binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || !verifyMsg(msg, key)) {
+		if key := cn.signKey(sess); key != nil && !enc && !(cn.unsignedOK() && binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0) && (binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || !cn.verifyIn(msg, key)) {
 			return []byte{}, ""
 		}
 		cn.cancel(msg) // einzelnes CANCEL: wartende ChangeNotify beenden, selbst keine Antwort
@@ -560,7 +560,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 			return nil, fmt.Sprintf("unencrypted request on encrypted session (cmd 0x%04x)", c)
 		}
 		if key := cn.signKey(sess); key != nil && !enc && !(cn.unsignedOK() && flags&flagsSigned == 0) {
-			if flags&flagsSigned == 0 || !verifyMsg(raw, key) {
+			if flags&flagsSigned == 0 || !cn.verifyIn(raw, key) {
 				return nil, fmt.Sprintf("bad or missing signature (cmd 0x%04x next=%d mid=%d flags 0x%08x len %d)",
 					binary.LittleEndian.Uint16(raw[12:14]), next, binary.LittleEndian.Uint64(raw[24:32]), flags, len(raw))
 			}
@@ -665,7 +665,7 @@ func (s *Server) processFrame(cn *conn, msg []byte, ra string, enc bool) ([]byte
 				key = logoffKeys[i]
 			}
 			if key != nil {
-				signMsg(r, key)
+				cn.signOut(r, key)
 			}
 		}
 		if len(resps) == 1 {
@@ -763,7 +763,8 @@ func (s *Server) negotiate(cn *conn, msg []byte, h parsedHeader) []byte {
 	binary.LittleEndian.PutUint16(pre[2:4], 32) // SaltLength
 	binary.LittleEndian.PutUint16(pre[4:6], hashSHA512)
 	copy(pre[6:], salt[:])
-	sig := []byte{1, 0, signAESCMAC, 0} // SigningAlgorithmCount=1, AES-CMAC
+	sigAlg := pickSigning(msg)                          // AES-GMAC, wenn der Client es anbietet, sonst AES-CMAC (sign.go)
+	sig := []byte{1, 0, byte(sigAlg), byte(sigAlg >> 8)} // SigningAlgorithmCount=1
 
 	ctx := func(typ uint16, data []byte) []byte {
 		c := make([]byte, 8, 8+len(data))
@@ -820,6 +821,10 @@ func (s *Server) negotiate(cn *conn, msg []byte, h parsedHeader) []byte {
 	cn.dialect = dialect311
 	cn.cipher = cph
 	cn.comp.Store(uint32(cmp))
+	cn.sigAlg.Store(uint32(sigAlg))
+	if trace {
+		log.Printf("smb trace: connection %d signs with %s (client offers %v)", cn.id, map[uint16]string{signAESCMAC: "AES-CMAC", signAESGMAC: "AES-GMAC"}[sigAlg], clientSigning(msg))
+	}
 	cn.preauth = preauthUpdate(preauthUpdate([64]byte{}, msg), resp)
 	cn.own().mu.Unlock()
 	return resp

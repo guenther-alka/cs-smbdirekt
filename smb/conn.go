@@ -103,6 +103,7 @@ type conn struct {
 	preauth [64]byte // Preauth-Hash der Verbindung nach Negotiate (nur 0x0311)
 	cipher  uint16   // ausgehandelte Verschluesselung (crypt.go), 0 = keine gemeinsame
 	comp    atomic.Uint32 // ausgehandelter Kompressionsalgorithmus (compress.go), 0 = keiner
+	sigAlg  atomic.Uint32 // ausgehandeltes Signierverfahren (sign.go), 0 oder 1 = AES-CMAC, 2 = AES-GMAC
 
 	firstEnc atomic.Bool // nur fuer Trace: erste verschluesselte Anfrage gemeldet
 

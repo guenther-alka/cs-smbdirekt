@@ -22,8 +22,8 @@ type Link interface {
 	Send(b []byte, invalidate uint32) error
 	// Transfers of up to maxReadWr through a registered buffer of the link, without a copy in between:
 	// use gets the data read from the peer; fill writes into the buffer and returns how much to send.
-	ReadRemote(n int, addr uint64, rkey uint32, use func(b []byte) error) error
-	WriteRemote(n int, addr uint64, rkey uint32, fill func(b []byte) (int, error)) (int, error)
+	ReadRemote(n int, addr uint64, rkey uint32, use func(off int, b []byte) error) error
+	WriteRemote(n int, addr uint64, rkey uint32, fill func(off int, b []byte) (int, error)) (int, error)
 	RemoteAddr() net.Addr
 	LocalAddr() net.Addr
 	Close() error
@@ -359,7 +359,7 @@ func descriptors(size int, desc []byte, op func(off, n int, addr uint64, rkey ui
 // RDMARead: read size bytes of the client memory, use gets them piece by piece
 func (c *Conn) RDMARead(size int, desc []byte, use func(off int, b []byte) error) error {
 	_, err := descriptors(size, desc, func(off, n int, addr uint64, rkey uint32) (int, error) {
-		if err := c.link.ReadRemote(n, addr, rkey, func(b []byte) error { return use(off, b) }); err != nil {
+		if err := c.link.ReadRemote(n, addr, rkey, func(rel int, b []byte) error { return use(off+rel, b) }); err != nil {
 			return 0, err
 		}
 		return n, nil
@@ -370,7 +370,7 @@ func (c *Conn) RDMARead(size int, desc []byte, use func(off int, b []byte) error
 // RDMAWrite: put up to size bytes into the client memory, fill provides them piece by piece
 func (c *Conn) RDMAWrite(size int, desc []byte, fill func(off int, b []byte) (int, error)) (int, error) {
 	return descriptors(size, desc, func(off, n int, addr uint64, rkey uint32) (int, error) {
-		return c.link.WriteRemote(n, addr, rkey, func(b []byte) (int, error) { return fill(off, b) })
+		return c.link.WriteRemote(n, addr, rkey, func(rel int, b []byte) (int, error) { return fill(off+rel, b) })
 	})
 }
 

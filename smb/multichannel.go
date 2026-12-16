@@ -152,7 +152,7 @@ func (c *conn) finishBind(msg, resp []byte, h parsedHeader, sc *session, p *conn
 	}
 	// Die Bindungs-Anfrage selbst ist mit dem Schluessel der bestehenden Sitzung signiert (MS-SMB2 3.2.4.1.1; der
 	// Kanalschluessel gilt erst nach dem Erfolg), die Antwort mit dem neuen Kanalschluessel.
-	if binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || len(orig.signingKey) != 16 || !verifyMsg(msg, orig.signingKey) {
+	if binary.LittleEndian.Uint32(msg[16:20])&flagsSigned == 0 || len(orig.signingKey) != 16 || !c.verifyIn(msg, orig.signingKey) {
 		if trace {
 			log.Printf("smb trace: channel bind: request not signed with the session key (signed flag %v)", binary.LittleEndian.Uint32(msg[16:20])&flagsSigned != 0)
 		}

@@ -62,6 +62,16 @@ int rd_buffer(rd_conn *c, int i)
 	return c->bmr[i] ? 0 : err();
 }
 
+int rd_post_rdma_at(rd_conn *c, int i, int off, int len, uint64_t addr, uint32_t rkey, int write)
+{
+	struct ibv_sge sge = { (uintptr_t)c->bbuf[i] + off, len, c->bmr[i]->lkey };
+	struct ibv_send_wr wr = { .wr_id = RD_DATA << 56 | i, .sg_list = &sge, .num_sge = 1,
+				  .opcode = write ? IBV_WR_RDMA_WRITE : IBV_WR_RDMA_READ, .send_flags = IBV_SEND_SIGNALED }, *bad;
+	wr.wr.rdma.remote_addr = addr;
+	wr.wr.rdma.rkey = rkey;
+	return -ibv_post_send(c->id->qp, &wr, &bad);
+}
+
 int rd_post_rdma(rd_conn *c, int i, int len, uint64_t addr, uint32_t rkey, int write)
 {
 	struct ibv_sge sge = { (uintptr_t)c->bbuf[i], len, c->bmr[i]->lkey };
@@ -76,10 +86,10 @@ static int rd_setup(rd_conn *c)
 {
 	struct ibv_context *v = c->id->verbs;
 	if (!(c->pd = ibv_alloc_pd(v)) || !(c->ch = ibv_create_comp_channel(v)) ||
-	    !(c->cq = ibv_create_cq(v, c->nrecv + c->nsend + c->nbuf + 8, NULL, c->ch, 0)))
+	    !(c->cq = ibv_create_cq(v, c->nrecv + c->nsend + c->nbuf * 16 + 8, NULL, c->ch, 0)))
 		return err();
 	struct ibv_qp_init_attr a = { .send_cq = c->cq, .recv_cq = c->cq, .qp_type = IBV_QPT_RC,
-		.cap = { .max_send_wr = c->nsend + c->nbuf + 4, .max_recv_wr = c->nrecv + 4, .max_send_sge = 1, .max_recv_sge = 1 } };
+		.cap = { .max_send_wr = c->nsend + c->nbuf * 16 + 4, .max_recv_wr = c->nrecv + 4, .max_send_sge = 1, .max_recv_sge = 1 } };
 	if (rdma_create_qp(c->id, c->pd, &a))
 		return err();
 	c->rbuf = malloc((size_t)c->nrecv * c->rsize);

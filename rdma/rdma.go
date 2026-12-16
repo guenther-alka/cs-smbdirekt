@@ -17,6 +17,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
+	"strconv"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -27,6 +29,17 @@ const (
 	dataBuffers = 16
 	dataSize    = 1 << 20
 )
+
+// chunk: Groesse der Teilstuecke, in denen ein Transfer (bis 1 MiB) als mehrere RDMA-Reads/-Writes gleichzeitig laeuft,
+// damit Datei-I/O und Uebertragung sich ueberlappen. CS_SMB_RDMA_CHUNK in Bytes (min. 65536), 0 = ein Stueck.
+var chunk = envInt("CS_SMB_RDMA_CHUNK", 64<<10)
+
+func envInt(k string, d int) int {
+	if v, err := strconv.Atoi(os.Getenv(k)); err == nil {
+		return v
+	}
+	return d
+}
 
 func rcErr(op string, rc C.int) error {
 	if rc >= 0 {
@@ -152,7 +165,7 @@ func newConn(l *Listener, rc *C.rd_conn) *Conn {
 	}
 	for i := 0; i < dataBuffers; i++ {
 		c.data <- i
-		c.res = append(c.res, make(chan int, 1))
+		c.res = append(c.res, make(chan int, 16))
 	}
 	addr := func(peer C.int) net.Addr {
 		var ip [64]C.char
@@ -303,13 +316,143 @@ func (c *Conn) transfer(n int, addr uint64, rkey uint32, write C.int, fill func(
 	return got, c.use(func() error { return use(mem) })
 }
 
-func (c *Conn) ReadRemote(n int, addr uint64, rkey uint32, use func([]byte) error) error {
-	_, err := c.transfer(n, addr, rkey, 0, nil, use)
-	return err
+// ReadRemote: use gets the data piece by piece with its offset in n
+func (c *Conn) ReadRemote(n int, addr uint64, rkey uint32, use func(off int, b []byte) error) error {
+	if chunk < 64<<10 || n <= chunk {
+		_, err := c.transfer(n, addr, rkey, 0, nil, func(b []byte) error { return use(0, b) })
+		return err
+	}
+	return c.readChunked(n, addr, rkey, use)
 }
 
-func (c *Conn) WriteRemote(n int, addr uint64, rkey uint32, fill func([]byte) (int, error)) (int, error) {
-	return c.transfer(n, addr, rkey, 1, fill, nil)
+// readChunked: n Bytes in up to 16 RDMA reads in flight at once; the data of a finished read goes to use
+// while the following ones are still on the way (reads of one queue pair complete in order)
+func (c *Conn) readChunked(n int, addr uint64, rkey uint32, use func(off int, b []byte) error) error {
+	if n <= 0 || n > dataSize {
+		return errors.New("rdma: bad transfer size")
+	}
+	csz := chunk
+	if (n+csz-1)/csz > 16 {
+		csz = (n + 15) / 16
+	}
+	k := (n + csz - 1) / csz
+	var i int
+	select {
+	case i = <-c.data:
+	case <-c.done:
+		return c.err
+	}
+	defer func() { c.data <- i }()
+	var mem []byte
+	err := c.use(func() error {
+		if err := rcErr("rdma register", C.rd_buffer(c.c, C.int(i))); err != nil {
+			return err
+		}
+		bufs := unsafe.Slice(c.c.bbuf, dataBuffers)
+		mem = unsafe.Slice((*byte)(unsafe.Pointer(bufs[i])), n)
+		for j := 0; j < k; j++ {
+			off := j * csz
+			l := min(csz, n-off)
+			if err := rcErr("rdma post", C.rd_post_rdma_at(c.c, C.int(i), C.int(off), C.int(l), C.uint64_t(addr+uint64(off)), C.uint32_t(rkey), 0)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for j := 0; j < k; j++ {
+		select {
+		case <-c.res[i]:
+		case <-c.done:
+			return c.err
+		}
+		off := j * csz
+		l := min(csz, n-off)
+		if err := c.use(func() error { return use(off, mem[off:off+l]) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteRemote: fill provides the data piece by piece with its offset in n and returns how much it put into b
+func (c *Conn) WriteRemote(n int, addr uint64, rkey uint32, fill func(off int, b []byte) (int, error)) (int, error) {
+	if chunk < 64<<10 || n <= chunk {
+		return c.transfer(n, addr, rkey, 1, func(b []byte) (int, error) { return fill(0, b) }, nil)
+	}
+	return c.writeChunked(n, addr, rkey, fill)
+}
+
+// writeChunked: fill piece j+1 while the RDMA write of piece j is on its way; a short piece (end of file) ends it
+func (c *Conn) writeChunked(n int, addr uint64, rkey uint32, fill func(off int, b []byte) (int, error)) (int, error) {
+	if n <= 0 || n > dataSize {
+		return 0, errors.New("rdma: bad transfer size")
+	}
+	csz := chunk
+	if (n+csz-1)/csz > 16 {
+		csz = (n + 15) / 16
+	}
+	k := (n + csz - 1) / csz
+	var i int
+	select {
+	case i = <-c.data:
+	case <-c.done:
+		return 0, c.err
+	}
+	defer func() { c.data <- i }()
+	var mem []byte
+	err := c.use(func() error {
+		if err := rcErr("rdma register", C.rd_buffer(c.c, C.int(i))); err != nil {
+			return err
+		}
+		bufs := unsafe.Slice(c.c.bbuf, dataBuffers)
+		mem = unsafe.Slice((*byte)(unsafe.Pointer(bufs[i])), n)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	total, posted := 0, 0
+	var ferr error
+	for j := 0; j < k; j++ {
+		off := j * csz
+		l := min(csz, n-off)
+		var got int
+		err := c.use(func() error {
+			var e error
+			if got, e = fill(off, mem[off:off+l]); e != nil || got <= 0 {
+				got = 0
+				ferr = e
+				return nil
+			}
+			return rcErr("rdma post", C.rd_post_rdma_at(c.c, C.int(i), C.int(off), C.int(got), C.uint64_t(addr+uint64(off)), C.uint32_t(rkey), 1))
+		})
+		if err != nil {
+			ferr = err
+			break
+		}
+		if got == 0 {
+			break
+		}
+		posted++
+		total = off + got
+		if got < l {
+			break
+		}
+	}
+	for j := 0; j < posted; j++ {
+		select {
+		case <-c.res[i]:
+		case <-c.done:
+			return 0, c.err
+		}
+	}
+	if ferr != nil && total == 0 {
+		return 0, ferr
+	}
+	return total, nil
 }
 
 func (c *Conn) RemoteAddr() net.Addr { return c.remote }
